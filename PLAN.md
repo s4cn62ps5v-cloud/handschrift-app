@@ -39,3 +39,32 @@ Ausgabe: PDF (Vorlage + Schrift als Vektor, als neue Seite importierbar) und PNG
 - Kariert: Schrifthöhe ca. 1,5 Kästchen, Lage im Kästchen locker/unregelmäßig.
 - Rendern immer mit Kantenglättung und runden Linienenden/-ecken (erstes Testbild hatte Lücken).
 - Repos: „handschrift-app“ (öffentlich, Code) + „handschrift-daten“ (privat, PDFs/Schriftpaket).
+
+## Stand der Umsetzung (Variante A)
+
+### Auswertung (Ordner `pipeline/`, läuft auf dem Rechner, nicht in der App)
+1. `extrahieren.py`: alle GoodNotes-PDFs → Striche (Mittellinien), Vorlagenlinien, Texterkennung.
+   51 Seiten, ca. 24 000 Striche, 9 500 erkannte Wörter. Doppelte Seiten werden erkannt.
+2. `probe_zuordnen.py`: die ausgefüllten Probeseiten geometrisch den Vorgabewörtern zuordnen
+   (sicherer Text statt Texterkennung).
+3. `ausrichten.py`: pro Wort Grundlinie, x-Höhe und Neigung schätzen; Hauptstriche zu einer Bahn
+   verbinden; Buchstabengrenzen per dynamischer Programmierung finden (Schnitt an Absetzstellen,
+   Tälern oder Hochpunkten). Buchstaben-Formmodelle werden in 6 Runden gelernt (EM).
+   Für jede Grenze wird eine Sicherheits-Marge berechnet (Kostenabstand zur nächstbesten Lage).
+4. `paket_bauen.py`: Schriftpaket (JSON, gzip) mit allen gut erkannten Wörtern, Grenzen,
+   nachträglichen Strichen (i-Punkte usw.), Unterstrichen und Layout-Statistiken.
+   Satzzeichen/Pfeile werden auf Vollständigkeit geprüft.
+- Erkenntnisse: die meisten Wörter sind komplett verbunden geschrieben; das „t“ hat keinen
+  Querstrich (hohe Schlaufe); nach Überschriften bleibt meist eine Zeile frei; Grundlinie im Mittel
+  ca. 0,2 x-Höhen über der Linie; x-Höhe im Mittel 5,4 pt (je nach Heft 5,2–5,8 pt).
+
+### App (Ordner `docs/`, GitHub Pages)
+- `schrift.js`: Wörter per „Unit Selection“ aus echten Stücken (ganze Wörter, Silben,
+  Buchstabengruppen) mit Stück- und Nahtkosten (Schreibrichtung/Höhe an der Schnittstelle);
+  verbundene Nähte weich geglättet, Absetzlücken aus den echten Daten.
+- `layout.js`: Seiten, Ränder, Zeilen, Schwankungen von Grundlinie, Größe, Neigung, Abständen
+  (aus den Statistiken), Listen, Überschriften (0,6 mm + Unterstrich), Farben, Satz-Umbruch.
+- `eingabe.js`: eingefügtes HTML (fett, rot, Listen, Überschriften) und Markdown.
+- `pdf.js` (eigener PDF-Schreiber, Vorlage + Vektorschrift), `render.js` (Vorschau, PNG in Streifen
+  mit eigener PNG-Kodierung, 300/600 dpi, transparent oder mit Linien).
+- Schriftpaket wird einmal in die App geladen und lokal (IndexedDB) gespeichert.

@@ -1,0 +1,170 @@
+:root {
+  --papier: #f8f7e8;
+  --flaeche: #ffffff;
+  --rand: #dcdac8;
+  --text: #22261f;
+  --leise: #6b6f63;
+  --blau: #03468f;
+  --blau-hell: #e3ecf7;
+  --rot: #c8201e;
+  --radius: 14px;
+  color-scheme: light;
+}
+
+* { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  background: var(--papier);
+  color: var(--text);
+  font: 17px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  -webkit-text-size-adjust: 100%;
+}
+
+.kopf {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: calc(env(safe-area-inset-top) + 12px) 20px 8px;
+}
+
+.kopf h1 {
+  margin: 0;
+  font-size: 26px;
+  font-weight: 700;
+  color: var(--blau);
+}
+
+.paket-status {
+  border: 1px solid var(--rand);
+  background: var(--flaeche);
+  color: var(--leise);
+  border-radius: 999px;
+  padding: 6px 14px;
+  font: inherit;
+  font-size: 14px;
+}
+
+.inhalt {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 16px;
+  padding: 8px 20px calc(env(safe-area-inset-bottom) + 24px);
+}
+
+@media (min-width: 980px) {
+  .inhalt { grid-template-columns: minmax(380px, 460px) 1fr; align-items: start; }
+  .spalte-links { position: sticky; top: 12px; }
+}
+
+.spalte-links { display: flex; flex-direction: column; gap: 14px; }
+
+.karte {
+  background: var(--flaeche);
+  border: 1px solid var(--rand);
+  border-radius: var(--radius);
+  padding: 14px 16px;
+}
+
+.karte h2 { margin: 0 0 8px; font-size: 18px; }
+.karte-kopf { display: flex; align-items: center; justify-content: space-between; }
+
+.editor {
+  min-height: 220px;
+  max-height: 46vh;
+  overflow: auto;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #fcfcf7;
+  border: 1px solid var(--rand);
+  outline: none;
+  font-size: 16px;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.editor:focus { border-color: var(--blau); }
+.editor:empty::before { content: attr(data-platzhalter); color: var(--leise); }
+.editor p, .editor div { margin: 0; }
+.editor h1, .editor h2, .editor h3, .editor h4 { margin: 6px 0 2px; font-size: 17px; text-decoration: underline; }
+.editor p[data-ebene="1"] { margin-left: 1.5em; }
+.editor p[data-ebene="2"] { margin-left: 3em; }
+.editor p[data-ebene="3"] { margin-left: 4.5em; }
+
+.einstellungen { display: flex; flex-direction: column; gap: 12px; }
+.zeile { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.bezeichnung { color: var(--leise); font-size: 15px; min-width: 76px; }
+.bezeichnung.rechts { min-width: 0; text-align: right; }
+.regler input[type="range"] { flex: 1; min-width: 120px; accent-color: var(--blau); height: 32px; }
+
+.segment {
+  display: inline-flex;
+  border: 1px solid var(--rand);
+  border-radius: 10px;
+  overflow: hidden;
+}
+
+.segment button {
+  border: 0;
+  background: var(--flaeche);
+  padding: 8px 16px;
+  font: inherit;
+  font-size: 15px;
+  color: var(--text);
+  min-height: 40px;
+}
+
+.segment button + button { border-left: 1px solid var(--rand); }
+.segment button[aria-checked="true"] { background: var(--blau); color: #fff; }
+
+.haken { display: inline-flex; align-items: center; gap: 6px; font-size: 15px; color: var(--leise); }
+.haken input { width: 20px; height: 20px; accent-color: var(--blau); }
+
+.aktionen { display: flex; gap: 10px; }
+.aktionen .knopf { flex: 1; }
+
+.knopf {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--rand);
+  background: var(--flaeche);
+  color: var(--blau);
+  font: inherit;
+  font-weight: 600;
+  border-radius: 12px;
+  padding: 12px 16px;
+  min-height: 48px;
+  cursor: pointer;
+}
+
+.knopf.haupt { background: var(--blau); color: #fff; border-color: var(--blau); }
+.knopf.klein { min-height: 34px; padding: 4px 12px; font-size: 14px; font-weight: 500; }
+.knopf:disabled { opacity: 0.45; cursor: default; }
+.knopf:active:not(:disabled) { transform: scale(0.98); }
+.datei-knopf { position: relative; }
+
+.hinweis { margin: 0; min-height: 1.4em; color: var(--leise); font-size: 15px; }
+.hinweis.warnung { color: var(--rot); }
+
+.vorschau { display: flex; flex-direction: column; align-items: center; gap: 18px; }
+.vorschau canvas {
+  background: var(--papier);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12), 0 6px 24px rgba(0, 0, 0, 0.08);
+  border-radius: 2px;
+  max-width: 100%;
+}
+.vorschau .seitenzahl { color: var(--leise); font-size: 13px; margin-top: -10px; }
+.vorschau .leer { color: var(--leise); text-align: center; padding: 60px 20px; }
+
+dialog {
+  border: 1px solid var(--rand);
+  border-radius: var(--radius);
+  padding: 18px 20px;
+  max-width: 460px;
+  background: var(--flaeche);
+  color: var(--text);
+}
+dialog::backdrop { background: rgba(30, 30, 20, 0.3); }
+.dialog-knoepfe { display: flex; justify-content: flex-end; margin-top: 14px; }

@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Handschrift</title>
+  <meta name="description" content="Text in die eigene Handschrift umwandeln (PDF und PNG für GoodNotes).">
+  <link rel="manifest" href="manifest.webmanifest">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Handschrift">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="theme-color" content="#f8f7e8">
+  <link rel="apple-touch-icon" href="icons/icon-180.png">
+  <link rel="icon" href="icons/icon-192.png">
+  <link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+  <header class="kopf">
+    <h1>Handschrift</h1>
+    <button id="paket-knopf" class="paket-status" type="button">Schriftpaket …</button>
+  </header>
+
+  <main class="inhalt">
+    <div class="spalte-links">
+      <section class="karte" id="willkommen" hidden>
+        <h2>Schriftpaket laden</h2>
+        <p>Damit die App in deiner Handschrift schreiben kann, braucht sie einmalig dein
+          <b>Schriftpaket</b> (Datei <code>schriftpaket.json.gz</code>). Es bleibt nur auf diesem iPad gespeichert.</p>
+        <label class="knopf haupt datei-knopf">Datei auswählen …
+          <input type="file" id="paket-datei-1" hidden>
+        </label>
+      </section>
+
+      <section class="karte">
+        <div class="karte-kopf">
+          <h2>Text</h2>
+          <button id="leeren" class="knopf klein" type="button">Leeren</button>
+        </div>
+        <div id="editor" class="editor" contenteditable="true" spellcheck="false"
+             data-platzhalter="Text hier einfügen – fett wird zur Überschrift (dicker Stift, unterstrichen), rot bleibt rot. Listen mit -, →, ⇒, ↳ werden übernommen."></div>
+      </section>
+
+      <section class="karte einstellungen">
+        <div class="zeile">
+          <span class="bezeichnung">Papier</span>
+          <div class="segment" id="vorlage" role="radiogroup" aria-label="Papier">
+            <button type="button" data-wert="liniert" role="radio">Liniert</button>
+            <button type="button" data-wert="kariert" role="radio">Kariert</button>
+          </div>
+        </div>
+        <div class="zeile regler">
+          <span class="bezeichnung">Ordentlich</span>
+          <input type="range" id="schnell" min="0" max="100" step="1" aria-label="Ordentlich bis schnell">
+          <span class="bezeichnung rechts">Schnell</span>
+        </div>
+        <div class="zeile regler">
+          <span class="bezeichnung">Größe</span>
+          <input type="range" id="groesse" min="80" max="125" step="1" aria-label="Schriftgröße">
+          <output id="groesse-wert" class="bezeichnung rechts">100 %</output>
+        </div>
+        <div class="zeile">
+          <span class="bezeichnung">PNG</span>
+          <div class="segment" id="dpi" role="radiogroup" aria-label="PNG-Auflösung">
+            <button type="button" data-wert="300" role="radio">300 dpi</button>
+            <button type="button" data-wert="600" role="radio">600 dpi</button>
+          </div>
+          <label class="haken"><input type="checkbox" id="png-linien"> mit Linien</label>
+        </div>
+      </section>
+
+      <section class="aktionen">
+        <button id="schreiben" class="knopf haupt" type="button">Schreiben</button>
+        <button id="wuerfeln" class="knopf" type="button" disabled>Neu würfeln</button>
+      </section>
+      <section class="aktionen">
+        <button id="pdf" class="knopf" type="button" disabled>PDF teilen</button>
+        <button id="png" class="knopf" type="button" disabled>PNG teilen</button>
+      </section>
+      <p id="hinweis" class="hinweis" role="status" aria-live="polite"></p>
+    </div>
+
+    <div class="spalte-rechts">
+      <section id="vorschau" class="vorschau" aria-label="Vorschau"></section>
+    </div>
+  </main>
+
+  <dialog id="paket-dialog">
+    <form method="dialog">
+      <h2>Schriftpaket</h2>
+      <p id="paket-info"></p>
+      <label class="knopf datei-knopf">Anderes Schriftpaket laden …
+        <input type="file" id="paket-datei-2" hidden>
+      </label>
+      <div class="dialog-knoepfe"><button class="knopf" value="ok">Schließen</button></div>
+    </form>
+  </dialog>
+
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,511 @@
+// Kern der Handschrift: Wörter aus echten Strich-Stücken des Schriftpakets zusammensetzen.
+//
+// Jedes Wort im Paket besteht aus Hauptstrichen (Polylinien), Buchstabengrenzen
+// (Punkt-Indizes) mit Grenztyp und nachträglichen Strichen (i-Punkte, t-Striche ...).
+// Koordinaten: x-Höhen-Einheiten, x ab linkem Wortrand, y ab Grundlinie (nach unten positiv).
+//
+// Ein neues Wort wird wie bei der Sprachsynthese per "Unit Selection" gebaut:
+// Kandidaten sind echte Teilstücke (ganze Wörter, Silben, Buchstabengruppen) mit sicher
+// erkannten Grenzen. Gewählt wird die Folge mit den geringsten Kosten aus
+//   - Stückkosten (wenige, lange, sauber erkannte Stücke; Abwechslung),
+//   - Nahtkosten (passen Schreibrichtung und Höhe an der Schnittstelle zusammen?).
+// Verbundene Nähte werden weich geglättet, an Absetz-Stellen entsteht eine echte Lücke.
+
+const SATZ = new Set([...".,:;!?-()[]\"'„“‚‘/"]);
+
+const MAX_STUECK = 14;     // längstes gesuchtes Teilstück (Zeichen)
+const MAX_KANDIDATEN = 10; // pro Teilstück geprüfte Fundstellen
+const MARGE_MIN = 3.0;     // Mindest-Sicherheit einer Buchstabengrenze (Kostenabstand zur nächstbesten Lage)
+const K_RAND_MAX = 5.5;    // Buchstaben direkt an einer Schnittstelle müssen gut erkannt sein
+const K_INNEN_MAX = 7.0;   // Teilstücke mit schlecht erkannten Buchstaben nicht verwenden
+const K_GANZ_MAX = 9.0;    // ganze Wörter: kein Buchstabe darf völlig unpassend sein (z. B. Lesefehler)
+const RICHTUNG_LAENGE = 0.3; // Bogenlänge (x-Höhen) für die Schreibrichtung an einer Grenze
+const NAHT_RADIUS = 0.16;  // so viel wird an einer Naht weich neu gezogen (x-Höhen)
+
+const RUND = new Set([..."acdgoqäö"]);
+
+function klasseAusgang(z) {
+  if (!z) return "rand";
+  if ("bovwBOVWö".includes(z)) return "oben";
+  if (/[a-zäüß]/.test(z)) return "unten";
+  if (/[A-ZÄÖÜ]/.test(z)) return "gross";
+  if (/[0-9]/.test(z)) return "ziffer";
+  return "zeichen";
+}
+
+function klasseEingang(z) {
+  if (!z) return "rand";
+  if ("acdgoqäö".includes(z)) return "rund";
+  if ("bfhklt".includes(z)) return "schlaufe";
+  if ("es".includes(z)) return "tief";
+  if (/[a-zß]/.test(z) || "ü".includes(z)) return "stamm";
+  if (/[A-ZÄÖÜ]/.test(z)) return "gross";
+  if (/[0-9]/.test(z)) return "ziffer";
+  return "zeichen";
+}
+
+function kontextKosten(quelle, ziel, klasse) {
+  if (quelle === ziel) return 0;
+  if (klasse(quelle) === klasse(ziel)) return 0.2;
+  return 0.5;
+}
+
+function winkelDiff(a, b) {
+  if (!Number.isFinite(a) || !Number.isFinite(b)) return 1;
+  let d = Math.abs(a - b) % (2 * Math.PI);
+  if (d > Math.PI) d = 2 * Math.PI - d;
+  return d;
+}
+
+export class Schrift {
+  constructor(paket) {
+    this.skala = paket.skala;
+    this.stat = paket.statistik;
+    this.sicherK = paket.sicher_k ?? 7;
+    this.stiftBreite = paket.stift?.breite_pt ?? 0.992;
+    this.woerter = paket.woerter.map((w) => this.#dekodieren(w));
+    this.unterstriche = (paket.unterstriche || []).map((u) => {
+      const pts = new Float32Array(u.p.length);
+      for (let i = 0; i < u.p.length; i++) pts[i] = u.p[i] / this.skala;
+      return { pts, links: u.links, rechts: u.rechts, dick: u.dick };
+    });
+    for (const w of this.woerter) this.#grenzMerkmale(w);
+    this.#indexBauen();
+    this.#lueckenSammeln();
+    this.nutzung = new Map();
+  }
+
+  #dekodieren(w) {
+    const s = this.skala;
+    const teile = w.p.map((t) => Float32Array.from(t, (v) => v / s));
+    const vStart = [];
+    let n = 0;
+    for (const t of teile) {
+      vStart.push(n);
+      n += t.length / 2;
+    }
+    return {
+      t: w.t,
+      z: Array.from(w.t),
+      q: w.q,
+      k: w.k,
+      m: w.m || [],
+      xh: w.xh,
+      nb: w.nb,
+      teile,
+      vStart,
+      vGesamt: n,
+      g: w.g,
+      gt: w.gt,
+      d: w.d.map(([b, p]) => ({ b, pts: Float32Array.from(p, (v) => v / s) })),
+    };
+  }
+
+  // Teil (Strich) und lokaler Index eines globalen Punktindex
+  #finde(w, V) {
+    let ti = w.vStart.length - 1;
+    while (ti > 0 && w.vStart[ti] > V) ti--;
+    return [ti, V - w.vStart[ti]];
+  }
+
+  // Schreibrichtung (entschrägt) vor bzw. nach einem Punkt, innerhalb desselben Strichs
+  #richtung(w, V, rueckwaerts) {
+    const [ti, li] = this.#finde(w, V);
+    const p = w.teile[ti];
+    const n = p.length / 2;
+    const X = (i) => p[2 * i] + w.nb * p[2 * i + 1];
+    const Y = (i) => p[2 * i + 1];
+    let s = 0;
+    let i = li;
+    const schritt = rueckwaerts ? -1 : 1;
+    while (s < RICHTUNG_LAENGE && i + schritt >= 0 && i + schritt < n) {
+      s += Math.hypot(X(i + schritt) - X(i), Y(i + schritt) - Y(i));
+      i += schritt;
+    }
+    if (i === li) return NaN;
+    const dx = rueckwaerts ? X(li) - X(i) : X(i) - X(li);
+    const dy = rueckwaerts ? Y(li) - Y(i) : Y(i) - Y(li);
+    return Math.atan2(dy, dx);
+  }
+
+  #grenzMerkmale(w) {
+    const n = w.z.length;
+    w.gIn = new Float32Array(n + 1).fill(NaN);
+    w.gOut = new Float32Array(n + 1).fill(NaN);
+    w.gY = new Float32Array(n + 1).fill(NaN);
+    for (let g = 1; g < n; g++) {
+      const V = w.g[g - 1];
+      const typ = w.gt[g - 1];
+      if (V === undefined || V <= 0 || V >= w.vGesamt) continue;
+      const ende = typ === "a" ? V - 1 : V;
+      w.gIn[g] = this.#richtung(w, ende, true);
+      w.gOut[g] = this.#richtung(w, V, false);
+      const [ti, li] = this.#finde(w, V);
+      w.gY[g] = w.teile[ti][2 * li + 1];
+    }
+  }
+
+  // Grenze i (zwischen Buchstabe i-1 und i) gilt als sicher?
+  #sicher(w, i) {
+    if (i <= 0 || i >= w.z.length) return true;
+    const k = Math.max(w.k[i - 1], w.k[i]);
+    const typ = w.gt[i - 1];
+    const marge = w.m.length ? w.m[i - 1] : 99;
+    return marge >= MARGE_MIN && k <= (typ === "a" ? K_RAND_MAX * 1.4 : K_RAND_MAX);
+  }
+
+  #indexBauen() {
+    this.index = new Map();
+    this.woerter.forEach((w, wi) => {
+      const n = w.z.length;
+      const sicher = [];
+      for (let i = 0; i <= n; i++) sicher.push(this.#sicher(w, i));
+      for (let a = 0; a < n; a++) {
+        if (!sicher[a]) continue;
+        let key = "";
+        let kMax = 0;
+        for (let b = a + 1; b <= Math.min(n, a + MAX_STUECK); b++) {
+          key += w.z[b - 1];
+          kMax = Math.max(kMax, w.k[b - 1]);
+          if (!sicher[b]) continue;
+          // Teilstücke (nicht ganze Wörter) nur mit gut erkannten Buchstaben
+          if (kMax > (a === 0 && b === n ? K_GANZ_MAX : K_INNEN_MAX)) continue;
+          let liste = this.index.get(key);
+          if (!liste) this.index.set(key, (liste = []));
+          liste.push(wi, a, b);
+        }
+      }
+    });
+  }
+
+  // Abstände an echten Absetz-Stellen innerhalb von Wörtern (für Lücken zwischen Stücken)
+  #lueckenSammeln() {
+    const luecken = [];
+    for (const w of this.woerter) {
+      for (let i = 1; i < w.z.length; i++) {
+        if (w.gt[i - 1] !== "a" || !this.#sicher(w, i)) continue;
+        const links = this.stueck(w, 0, i);
+        const rechts = this.stueck(w, i, w.z.length);
+        const lx = maxX(links.haupt, w.nb);
+        const rx = minX(rechts.haupt, w.nb);
+        if (Number.isFinite(lx) && Number.isFinite(rx)) luecken.push(rx - lx);
+      }
+    }
+    luecken.sort((a, b) => a - b);
+    const q = [];
+    for (let i = 0; i <= 20; i++) q.push(luecken[Math.floor((i / 20) * (luecken.length - 1))] ?? 0.1);
+    this.absetzLuecke = q;
+  }
+
+  hat(zeichen) {
+    return this.index.has(zeichen);
+  }
+
+  // Teilstück aus Buchstaben a..b-1 eines Paketworts (Quellkoordinaten)
+  stueck(w, a, b) {
+    const n = w.z.length;
+    const S = a === 0 ? 0 : w.g[a - 1];
+    const startTyp = a === 0 ? "start" : w.gt[a - 1];
+    let E;
+    let endTyp;
+    if (b === n) {
+      E = w.vGesamt - 1;
+      endTyp = "ende";
+    } else {
+      endTyp = w.gt[b - 1];
+      E = endTyp === "a" ? w.g[b - 1] - 1 : w.g[b - 1];
+    }
+    const haupt = [];
+    w.teile.forEach((t, ti) => {
+      const vs = w.vStart[ti];
+      const ve = vs + t.length / 2 - 1;
+      const von = Math.max(S, vs);
+      const bis = Math.min(E, ve);
+      if (bis < von) return;
+      haupt.push(t.slice((von - vs) * 2, (bis - vs + 1) * 2));
+    });
+    const nach = w.d.filter((d) => d.b >= a && d.b < b).map((d) => d.pts);
+    return { haupt, nach, startTyp, endTyp };
+  }
+
+  // Kosten der Naht zwischen linkem Stück (endet bei Grenze bL von wL) und rechtem (beginnt bei aR von wR)
+  #naht(wL, bL, wR, aR, zielLinks, zielRechts) {
+    const tL = bL === wL.z.length ? "e" : wL.gt[bL - 1];
+    const tR = aR === 0 ? "s" : wR.gt[aR - 1];
+    const offenL = tL === "e" || tL === "a";
+    const offenR = tR === "s" || tR === "a";
+    if (offenL && offenR) return SATZ.has(zielLinks) || SATZ.has(zielRechts) ? 0 : 0.15;
+    if (offenL !== offenR) return SATZ.has(zielLinks) || SATZ.has(zielRechts) ? 0.1 : 0.7;
+    if (tL !== tR) return 1.4;
+    let c =
+      0.75 * winkelDiff(wL.gIn[bL], wR.gIn[aR]) +
+      0.75 * winkelDiff(wR.gOut[aR], wL.gOut[bL]) +
+      1.6 * Math.abs((wL.gY[bL] || 0) - (wR.gY[aR] || 0));
+    // Buchstaben-Kontext: was stand im Original links von R bzw. rechts von L?
+    c += kontextKosten(wR.z[aR - 1], zielLinks, klasseAusgang);
+    c += kontextKosten(wL.z[bL], zielRechts, klasseEingang);
+    return c;
+  }
+
+  // Wort bauen. rng: Zufallsquelle. Rückgabe in x-Höhen-Einheiten mit Zielneigung.
+  wort(text, rng, { neigung = 0.35, sorgfalt = 1 } = {}) {
+    const z = Array.from(text);
+    const N = z.length;
+    // 1. Kandidaten (Knoten) sammeln
+    const beginnt = Array.from({ length: N + 1 }, () => []);
+    for (let i = 0; i < N; i++) {
+      let key = "";
+      for (let j = i + 1; j <= Math.min(N, i + MAX_STUECK); j++) {
+        key += z[j - 1];
+        const liste = this.index.get(key);
+        if (!liste) continue;
+        const anzahl = liste.length / 3;
+        const proben = Math.min(MAX_KANDIDATEN, anzahl);
+        const start = anzahl <= MAX_KANDIDATEN ? 0 : rng.ganz(anzahl);
+        const schritt = anzahl <= MAX_KANDIDATEN ? 1 : 1 + 2 * rng.ganz(Math.max(1, Math.floor(anzahl / proben)));
+        for (let p = 0; p < proben; p++) {
+          const k = (start + p * schritt) % anzahl;
+          const wi = liste[3 * k];
+          const a = liste[3 * k + 1];
+          const b = liste[3 * k + 2];
+          const w = this.woerter[wi];
+          const n = w.z.length;
+          let c = 1.0 - 0.05 * (j - i);
+          c += 0.25 * Math.max(0, w.q - 2) * sorgfalt;
+          // Wortanfang / Wortende
+          if (i === 0 && a > 0) {
+            const t = w.gt[a - 1];
+            c += t === "a" ? 0.15 : RUND.has(z[0]) ? 1.6 : 0.7;
+          }
+          if (j === N && b < n) {
+            const t = w.gt[b - 1];
+            c += t === "a" ? 0.15 : t === "t" ? 0.4 : 1.0;
+          }
+          c += 0.35 * (this.nutzung.get(wi * 64 + a) || 0);
+          c += rng.zahl() * 0.3;
+          beginnt[i].push({ i, j, wi, a, b, c, best: Infinity, vor: null });
+        }
+      }
+      if (!beginnt[i].length) beginnt[i].push({ i, j: i + 1, wi: -1, fehlt: z[i], c: 40, best: Infinity, vor: null });
+    }
+    // 2. Bester Pfad (Viterbi über die Knoten)
+    const endet = Array.from({ length: N + 1 }, () => []);
+    for (let i = 0; i < N; i++) {
+      for (const k of beginnt[i]) {
+        if (i === 0) {
+          k.best = k.c;
+        } else {
+          let best = Infinity;
+          let vor = null;
+          for (const p of endet[i]) {
+            if (p.best === Infinity) continue;
+            let naht;
+            if (p.wi < 0 || k.wi < 0) naht = 0.15;
+            else naht = this.#naht(this.woerter[p.wi], p.b, this.woerter[k.wi], k.a, z[i - 1], z[i]);
+            const v = p.best + naht;
+            if (v < best) {
+              best = v;
+              vor = p;
+            }
+          }
+          if (vor === null) continue;
+          k.best = best + k.c;
+          k.vor = vor;
+        }
+        endet[k.j].push(k);
+      }
+    }
+    let ende = null;
+    for (const k of endet[N]) if (k.best !== Infinity && (!ende || k.best < ende.best)) ende = k;
+    const stuecke = [];
+    const fehlend = [];
+    for (let k = ende; k; k = k.vor) {
+      if (k.wi < 0) fehlend.push(k.fehlt);
+      else stuecke.push(k);
+    }
+    stuecke.reverse();
+    fehlend.reverse();
+    for (const s of stuecke) {
+      const key = s.wi * 64 + s.a;
+      this.nutzung.set(key, (this.nutzung.get(key) || 0) + 1);
+    }
+    const erg = this.#zusammensetzen(stuecke, rng, neigung);
+    erg.fehlend = fehlend;
+    erg.stuecke = stuecke.length;
+    erg.quellen = stuecke.map(({ wi, a, b }) => ({ wi, a, b }));
+    return erg;
+  }
+
+  #zusammensetzen(stuecke, rng, neigung) {
+    const haupt = [];
+    const nach = [];
+    let letzter = null; // letzter Punkt [x, y]
+    let maxXbisher = -Infinity;
+    let vorTyp = null;
+    for (const s of stuecke) {
+      const w = this.woerter[s.wi];
+      const st = this.stueck(w, s.a, s.b);
+      // entschrägen
+      const h = st.haupt.map((p) => entschraegen(p, w.nb));
+      const d = st.nach.map((p) => entschraegen(p, w.nb));
+      if (!h.length) continue;
+      const mnx = minX(h, 0);
+      const mxx = maxX(h, 0);
+      let dx;
+      let verbinden = false;
+      let dy = 0;
+      if (letzter === null) {
+        dx = -mnx;
+      } else if ((vorTyp === "t" || vorTyp === "h") && vorTyp === st.startTyp) {
+        dx = letzter[0] - h[0][0];
+        dy = letzter[1] - h[0][1];
+        verbinden = Math.abs(dy) < 0.55 && mnx + dx > maxXbisher - 1.2;
+      }
+      if (letzter !== null && !verbinden) {
+        const luecke = Math.max(0.08, rng.quantil(this.absetzLuecke, 0.8, 0.1));
+        dx = maxXbisher + luecke - mnx;
+        dy = 0;
+      }
+      const verschoben = h.map((p) => verschieben(p, dx, 0));
+      if (verbinden && Math.abs(dy) > 1e-4) angleichen(verschoben[0], dy, 0.5);
+      if (verbinden) {
+        haupt[haupt.length - 1] = nahtGlaetten(haupt[haupt.length - 1], verschoben[0], NAHT_RADIUS);
+        for (let k = 1; k < verschoben.length; k++) haupt.push(verschoben[k]);
+      } else {
+        haupt.push(...verschoben);
+      }
+      for (const p of d) nach.push(verschieben(p, dx, 0));
+      const l = haupt[haupt.length - 1];
+      letzter = [l[l.length - 2], l[l.length - 1]];
+      maxXbisher = Math.max(maxXbisher, mxx + dx);
+      vorTyp = st.endTyp;
+    }
+    // Zielneigung anwenden und auf x = 0 schieben
+    const alle = [...haupt, ...nach].map((p) => schraegen(p, neigung));
+    const hN = alle.slice(0, haupt.length);
+    const dN = alle.slice(haupt.length);
+    let x0 = Infinity;
+    let x1 = -Infinity;
+    let y0 = Infinity;
+    let y1 = -Infinity;
+    for (const p of hN) {
+      for (let i = 0; i < p.length; i += 2) {
+        if (p[i] < x0) x0 = p[i];
+        if (p[i] > x1) x1 = p[i];
+        if (p[i + 1] < y0) y0 = p[i + 1];
+        if (p[i + 1] > y1) y1 = p[i + 1];
+      }
+    }
+    if (!Number.isFinite(x0)) return { haupt: [], nach: [], breite: 0, oben: 0, unten: 0 };
+    for (const p of alle) for (let i = 0; i < p.length; i += 2) p[i] -= x0;
+    return { haupt: hN, nach: dN, breite: x1 - x0, oben: y0, unten: y1 };
+  }
+
+  // Unterstrich-Vorlage ziehen
+  unterstrich(rng) {
+    if (!this.unterstriche.length) return null;
+    return rng.wahl(this.unterstriche);
+  }
+}
+
+// Zwei Linien verbinden (L endet dort, wo R beginnt) und die Naht weich neu ziehen:
+// je `radius` Bogenlänge vor und nach der Naht wird durch eine Hermite-Kurve ersetzt.
+function nahtGlaetten(L, R, radius) {
+  const nL = L.length / 2;
+  const nR = R.length / 2;
+  let s = 0;
+  let iL = nL - 1;
+  while (iL > 1 && s < radius) {
+    s += Math.hypot(L[2 * iL] - L[2 * iL - 2], L[2 * iL + 1] - L[2 * iL - 1]);
+    iL--;
+  }
+  s = 0;
+  let iR = 0;
+  while (iR < nR - 2 && s < radius) {
+    s += Math.hypot(R[2 * iR + 2] - R[2 * iR], R[2 * iR + 3] - R[2 * iR + 1]);
+    iR++;
+  }
+  const p0x = L[2 * iL];
+  const p0y = L[2 * iL + 1];
+  const p1x = R[2 * iR];
+  const p1y = R[2 * iR + 1];
+  const sehne = Math.hypot(p1x - p0x, p1y - p0y);
+  const kurve = [];
+  if (sehne > 1e-4 && iL > 0 && iR < nR - 1) {
+    let t0x = L[2 * iL] - L[2 * iL - 2];
+    let t0y = L[2 * iL + 1] - L[2 * iL - 1];
+    let t1x = R[2 * iR + 2] - R[2 * iR];
+    let t1y = R[2 * iR + 3] - R[2 * iR + 1];
+    const l0 = Math.hypot(t0x, t0y) || 1;
+    const l1 = Math.hypot(t1x, t1y) || 1;
+    t0x = (t0x / l0) * sehne;
+    t0y = (t0y / l0) * sehne;
+    t1x = (t1x / l1) * sehne;
+    t1y = (t1y / l1) * sehne;
+    const schritte = 6;
+    for (let k = 1; k < schritte; k++) {
+      const t = k / schritte;
+      const h00 = 2 * t ** 3 - 3 * t ** 2 + 1;
+      const h10 = t ** 3 - 2 * t ** 2 + t;
+      const h01 = -2 * t ** 3 + 3 * t ** 2;
+      const h11 = t ** 3 - t ** 2;
+      kurve.push(h00 * p0x + h10 * t0x + h01 * p1x + h11 * t1x, h00 * p0y + h10 * t0y + h01 * p1y + h11 * t1y);
+    }
+  }
+  const neu = new Float32Array((iL + 1) * 2 + kurve.length + (nR - iR) * 2);
+  neu.set(L.subarray(0, (iL + 1) * 2), 0);
+  neu.set(kurve, (iL + 1) * 2);
+  neu.set(R.subarray(iR * 2), (iL + 1) * 2 + kurve.length);
+  return neu;
+}
+
+function entschraegen(p, nb) {
+  const q = new Float32Array(p.length);
+  for (let i = 0; i < p.length; i += 2) {
+    q[i] = p[i] + nb * p[i + 1];
+    q[i + 1] = p[i + 1];
+  }
+  return q;
+}
+
+function schraegen(p, s) {
+  const q = new Float32Array(p.length);
+  for (let i = 0; i < p.length; i += 2) {
+    q[i] = p[i] - s * p[i + 1];
+    q[i + 1] = p[i + 1];
+  }
+  return q;
+}
+
+function verschieben(p, dx, dy) {
+  const q = new Float32Array(p.length);
+  for (let i = 0; i < p.length; i += 2) {
+    q[i] = p[i] + dx;
+    q[i + 1] = p[i + 1] + dy;
+  }
+  return q;
+}
+
+// Anfang einer Linie um dy anheben/senken, Wirkung klingt über laenge (x-Höhen) weich aus
+function angleichen(p, dy, laenge) {
+  let s = 0;
+  for (let i = 0; i < p.length; i += 2) {
+    if (i > 0) s += Math.hypot(p[i] - p[i - 2], p[i + 1] - p[i - 1]);
+    const t = Math.min(1, s / laenge);
+    const g = 1 - t * t * (3 - 2 * t);
+    if (g <= 0) break;
+    p[i + 1] += dy * g;
+  }
+}
+
+function minX(linien, nb) {
+  let m = Infinity;
+  for (const p of linien) for (let i = 0; i < p.length; i += 2) m = Math.min(m, p[i] + nb * p[i + 1]);
+  return m;
+}
+
+function maxX(linien, nb) {
+  let m = -Infinity;
+  for (const p of linien) for (let i = 0; i < p.length; i += 2) m = Math.max(m, p[i] + nb * p[i + 1]);
+  return m;
+}
