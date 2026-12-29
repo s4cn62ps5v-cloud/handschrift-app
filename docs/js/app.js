@@ -131,7 +131,7 @@ async function start() {
     console.error(e);
     $("paket-knopf").textContent = "Kein Schriftpaket";
     $("willkommen").hidden = false;
-    hinweis(`Gespeichertes Schriftpaket defekt: ${e.message}`, true);
+    hinweis(e.message.includes("veraltet") ? e.message : `Gespeichertes Schriftpaket defekt: ${e.message}`, true);
   }
   vorschauLeer();
   if ("serviceWorker" in navigator && location.protocol === "https:") {

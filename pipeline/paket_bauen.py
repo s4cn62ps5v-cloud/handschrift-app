@@ -1,6 +1,11 @@
-"""Schritt 3: Schriftpaket für die App bauen.
+"""Schritt 4: Schriftpaket für die App bauen.
 
-Aufruf: python3 paket_bauen.py seiten.json ausrichtung.json schriftpaket.json.gz
+Aufruf: python3 paket_bauen.py seiten.json ausrichtung.json schriftpaket.json.gz lernen.pkl [weitere.pkl]
+
+Die Ergebnisse von lernen.py entscheiden, was ins Paket kommt: Wörter, die das (kreuzweise
+trainierte) Modell nicht als das vorgegebene Wort lesen kann, fallen weg. Jeder Buchstabe
+bekommt eine Note "s" (0..100: wie eindeutig ist genau dieses Teilstück genau dieser Buchstabe)
+und jede Grenze eine Sicherheit "m" (0..100).
 
 Das Schriftpaket enthält
   * alle brauchbaren Wörter mit ihren Strichen (normiert auf Grundlinie und x-Höhe),
@@ -13,19 +18,36 @@ Koordinaten: ganze Zahlen in 1/1000 x-Höhe, x ab linkem Wortrand, y ab Grundlin
 import gzip
 import json
 import math
+import pickle
 import sys
 from collections import Counter, defaultdict
 
 import numpy as np
 
 sys.path.insert(0, __file__.rsplit("/", 1)[0])
-from ausrichten import SCHRITT, SATZZEICHEN, SYMBOLE  # noqa: E402
+from ausrichten import SATZZEICHEN, SYMBOLE  # noqa: E402
 from gemeinsam import neu_abtasten  # noqa: E402
+from merkmale import SCHRITT, bahn_und_kandidaten  # noqa: E402
 
 SKALA = 1000          # Ganzzahl-Einheiten pro x-Höhe
 TOLERANZ = 0.03       # pt, Vereinfachung der Linien
-MAX_KOSTEN_WORT = 6.0  # mittlere Kosten pro Buchstabe, darüber wird das Wort verworfen
-SICHER_K = 7.0        # Buchstabengrenze gilt als sicher, wenn beide Nachbarn darunter liegen
+LP_MIN = -1.6         # log-Wahrscheinlichkeit je Buchstabe, darunter ist das Wort nicht sauber lesbar
+S_MITTEL_MIN = 60     # mittlere Buchstabennote eines Wortes
+SELTEN = 25           # Zeichen mit weniger guten Proben: großzügigere Schwellen
+
+
+def neue_grenzen(w, r, seite):
+    """Trennung aus lernen.py in das Segment-Format der Ausrichtung übernehmen."""
+    a = w["ausr"]
+    P, _, _, Y, kand = bahn_und_kandidaten(seite, a["haupt"], w["bl"], w["xh"], w["neigung"])
+    pos = [0] + [k[0] for k in kand] + [len(P)]
+    typ = ["start"] + [k[1] for k in kand] + ["ende"]
+    g = r["grenzen"]
+    segmente = [{"z": z, "von": pos[g[i]], "bis": pos[g[i + 1]], "typ_start": typ[g[i]]} for i, z in enumerate(w["text"])]
+    noten = [int(round(100 * p)) for p in r["p_frei"]]
+    pt = r["p_text"]
+    sicher = [int(round(100 * max(pt[i], pt[i + 1]))) for i in range(len(pt) - 1)]
+    return dict(w, ausr=dict(a, segmente=segmente)), noten, sicher
 
 
 def dp_vereinfachen(a, tol, pflicht):
@@ -65,7 +87,7 @@ def teile_der_hauptstriche(seite, haupt):
     return teile
 
 
-def wort_exportieren(w, seite):
+def wort_exportieren(w, seite, noten, sicher):
     a = w["ausr"]
     xh, bl = w["xh"], w["bl"]
     teile = teile_der_hauptstriche(seite, a["haupt"])
@@ -92,7 +114,7 @@ def wort_exportieren(w, seite):
         q = np.round(np.stack([(pts[:, 0] - x0) / xh, (pts[:, 1] - bl) / xh], 1) * SKALA).astype(int)
         neu_teile.append(q.flatten().tolist())
     g_idx = [abbildung[g] for g in grenzen]
-    typ_code = "".join({"absetzen": "a", "tal": "t", "hoch": "h"}[t] for t in typen)
+    typ_code = "".join({"absetzen": "a", "tal": "t", "hoch": "h", "ecke": "c"}[t] for t in typen)
     # nachträgliche Striche: Buchstaben zuordnen (nach x-Mitte)
     seg_x = []
     for s in a["segmente"]:
@@ -134,12 +156,10 @@ def wort_exportieren(w, seite):
             tp = tp[idx]
             q = np.round(np.stack([(tp[:, 0] - x0) / xh, (tp[:, 1] - bl) / xh], 1) * SKALA).astype(int)
             nach.append([best, q.flatten().tolist()])
-    kosten = [round(s["k"], 1) for s in a["segmente"]]
     return {
         "t": w["text"],
-        "q": round(a["kosten"] / len(w["text"]), 2),
-        "k": kosten,
-        "m": [round(min(x, 30.0), 1) for x in a.get("margen", [])],
+        "s": noten,
+        "m": sicher,
         "xh": round(xh, 3),
         "nb": round(w["neigung"], 3),
         "sb": round(w["stift"], 2),
@@ -377,43 +397,50 @@ def unterstriche_sammeln(woerter, seiten):
 
 
 def main():
-    seiten_pfad, ausr_pfad, ziel = sys.argv[1:4]
+    seiten_pfad, ausr_pfad, ziel, *modelle = sys.argv[1:]
     seiten = json.load(open(seiten_pfad))
-    daten = json.load(open(ausr_pfad))
-    woerter = daten["woerter"]
-    paket_woerter = []
-    verworfen = 0
-    unplausibel = Counter()
-    # seltene Zeichen: großzügigere Schwelle, damit sie überhaupt vorkommen
-    haeufig = Counter(c for w in woerter if w.get("ausr")
-                      and w["ausr"]["kosten"] / len(w["text"]) <= MAX_KOSTEN_WORT for c in w["text"])
-    for w in woerter:
-        a = w.get("ausr")
-        if not a:
+    woerter = json.load(open(ausr_pfad))["woerter"]
+    urteil = {}
+    for m in modelle:
+        d = pickle.load(open(m, "rb"))
+        urteil.update({nr: r for nr, r in zip(d["schluessel"], d["ergebnis"]) if r})
+    # wie oft kommt jedes Zeichen sauber vor?
+    haeufig = Counter(c for nr, r in urteil.items() for c, p in zip(woerter[nr]["text"], r["p_frei"]) if p > 0.8)
+    paket_woerter, grund = [], Counter()
+    for nr, w in enumerate(woerter):
+        if not w.get("ausr"):
             continue
-        k = a["kosten"] / len(w["text"])
-        einzel = len(w["text"]) == 1 or all(c in SYMBOLE or c in SATZZEICHEN for c in w["text"])
-        selten = any(haeufig[c] < 25 for c in w["text"])
-        grenze = 40 if einzel else (9.0 if (selten or w["quelle_text"] == "vorgabe") else MAX_KOSTEN_WORT)
-        if k > grenze:
-            verworfen += 1
-            continue
-        try:
-            ex = wort_exportieren(w, seiten[w["seite"]])
-        except Exception as e:  # noqa: BLE001
-            print("Fehler bei", w["text"], repr(e), file=sys.stderr)
-            continue
+        t = w["text"]
+        einzel = len(t) == 1 or all(c in SYMBOLE or c in SATZZEICHEN for c in t)
+        r = urteil.get(nr)
+        if r is None:
+            if len(t) > 1 or not einzel:
+                grund["nicht beurteilt"] += 1
+                continue
+            n = sum(len(x) for x in teile_der_hauptstriche(seiten[w["seite"]], w["ausr"]["haupt"]))
+            w2 = dict(w, ausr=dict(w["ausr"], segmente=[{"z": t, "von": 0, "bis": n, "typ_start": "start"}]))
+            noten, sicher = [50], []
+        else:
+            w2, noten, sicher = neue_grenzen(w, r, seiten[w["seite"]])
+            selten = any(haeufig[c] < SELTEN for c in t)
+            lp, sm = r["lp"] / len(t), float(np.mean(noten))
+            if not einzel and (lp < LP_MIN * (2 if selten else 1) or (sm < S_MITTEL_MIN and not selten)):
+                grund["nicht sauber lesbar"] += 1
+                continue
+            if einzel and t.isalnum() and lp < -2.5:
+                grund["Einzelzeichen unklar"] += 1
+                continue
+        ex = wort_exportieren(w2, seiten[w["seite"]], noten, sicher)
         if einzel and not zeichen_plausibel(ex):
-            unplausibel[w["text"]] += 1
+            grund["Zeichen unplausibel"] += 1
             continue
         paket_woerter.append(ex)
     st = statistiken(woerter, seiten)
     ul = unterstriche_sammeln(woerter, seiten)
     paket = {
-        "version": 1,
+        "version": 2,
         "skala": SKALA,
         "stift": {"farbe": "#03468F", "breite_pt": 0.992},
-        "sicher_k": SICHER_K,
         "statistik": st,
         "unterstriche": ul,
         "woerter": paket_woerter,
@@ -421,9 +448,8 @@ def main():
     roh = json.dumps(paket, ensure_ascii=False, separators=(",", ":")).encode()
     with gzip.open(ziel, "wb", compresslevel=9) as f:
         f.write(roh)
-    print("unplausible Zeichenproben:", dict(unplausibel), file=sys.stderr)
     zeichen = sorted({c for w in paket_woerter for c in w["t"]})
-    print(f"{len(paket_woerter)} Wörter im Paket ({verworfen} verworfen), {len(ul)} Unterstriche,",
+    print(f"{len(paket_woerter)} Wörter im Paket, verworfen: {dict(grund)}, {len(ul)} Unterstriche,",
           f"{len(roh) / 1e6:.1f} MB roh", file=sys.stderr)
     print("Zeichen:", "".join(zeichen), file=sys.stderr)
     print(json.dumps(st, indent=1)[:3000], file=sys.stderr)

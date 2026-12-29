@@ -13,12 +13,15 @@
 
 const SATZ = new Set([...".,:;!?-()[]\"'„“‚‘/"]);
 
-const MAX_STUECK = 14;     // längstes gesuchtes Teilstück (Zeichen)
-const MAX_KANDIDATEN = 10; // pro Teilstück geprüfte Fundstellen
-const MARGE_MIN = 3.0;     // Mindest-Sicherheit einer Buchstabengrenze (Kostenabstand zur nächstbesten Lage)
-const K_RAND_MAX = 5.5;    // Buchstaben direkt an einer Schnittstelle müssen gut erkannt sein
-const K_INNEN_MAX = 7.0;   // Teilstücke mit schlecht erkannten Buchstaben nicht verwenden
-const K_GANZ_MAX = 9.0;    // ganze Wörter: kein Buchstabe darf völlig unpassend sein (z. B. Lesefehler)
+const MAX_STUECK = 16;     // längstes gesuchtes Teilstück (Zeichen)
+const MAX_KANDIDATEN = 16; // pro Teilstück geprüfte Fundstellen
+// Noten 0..100 aus dem Schriftpaket: s = "dieses Teilstück ist eindeutig genau dieser Buchstabe",
+// m = "die Buchstabengrenze liegt genau hier".
+const GRENZE_MIN = 80;     // Schnittstellen müssen sicher sein
+const S_RAND_MIN = 80;     // Buchstaben direkt an einer Schnittstelle
+const S_INNEN_MIN = 50;    // übrige Buchstaben eines Teilstücks
+const S_GANZ_MIN = 15;     // ganze Wörter (die Trennung spielt dort keine Rolle)
+const MIN_PROBEN = 4;      // gibt es weniger saubere Proben eines Zeichens, helfen die besten übrigen aus
 const RICHTUNG_LAENGE = 0.3; // Bogenlänge (x-Höhen) für die Schreibrichtung an einer Grenze
 const NAHT_RADIUS = 0.16;  // so viel wird an einer Naht weich neu gezogen (x-Höhen)
 
@@ -61,7 +64,7 @@ export class Schrift {
   constructor(paket) {
     this.skala = paket.skala;
     this.stat = paket.statistik;
-    this.sicherK = paket.sicher_k ?? 7;
+    if ((paket.version ?? 1) < 2) throw new Error("Dieses Schriftpaket ist veraltet. Bitte einmal das neue Schriftpaket laden.");
     this.stiftBreite = paket.stift?.breite_pt ?? 0.992;
     this.woerter = paket.woerter.map((w) => this.#dekodieren(w));
     this.unterstriche = (paket.unterstriche || []).map((u) => {
@@ -87,9 +90,8 @@ export class Schrift {
     return {
       t: w.t,
       z: Array.from(w.t),
-      q: w.q,
-      k: w.k,
-      m: w.m || [],
+      s: w.s,
+      m: w.m,
       xh: w.xh,
       nb: w.nb,
       teile,
@@ -148,34 +150,45 @@ export class Schrift {
   // Grenze i (zwischen Buchstabe i-1 und i) gilt als sicher?
   #sicher(w, i) {
     if (i <= 0 || i >= w.z.length) return true;
-    const k = Math.max(w.k[i - 1], w.k[i]);
-    const typ = w.gt[i - 1];
-    const marge = w.m.length ? w.m[i - 1] : 99;
-    return marge >= MARGE_MIN && k <= (typ === "a" ? K_RAND_MAX * 1.4 : K_RAND_MAX);
+    return w.m[i - 1] >= GRENZE_MIN && Math.min(w.s[i - 1], w.s[i]) >= S_RAND_MIN;
   }
 
   #indexBauen() {
     this.index = new Map();
+    const eintragen = (key, wi, a, b) => {
+      let liste = this.index.get(key);
+      if (!liste) this.index.set(key, (liste = []));
+      liste.push(wi, a, b);
+    };
+    const reserve = new Map(); // Zeichen → weniger sichere Einzelproben
     this.woerter.forEach((w, wi) => {
       const n = w.z.length;
       const sicher = [];
       for (let i = 0; i <= n; i++) sicher.push(this.#sicher(w, i));
       for (let a = 0; a < n; a++) {
+        if (!(sicher[a] && sicher[a + 1]) && n > 1) {
+          const note = w.s[a] + 0.5 * Math.min(a ? w.m[a - 1] : 100, a < n - 1 ? w.m[a] : 100);
+          if (!reserve.has(w.z[a])) reserve.set(w.z[a], []);
+          reserve.get(w.z[a]).push([note, wi, a]);
+        }
         if (!sicher[a]) continue;
         let key = "";
-        let kMax = 0;
+        let sMin = 100;
         for (let b = a + 1; b <= Math.min(n, a + MAX_STUECK); b++) {
           key += w.z[b - 1];
-          kMax = Math.max(kMax, w.k[b - 1]);
+          sMin = Math.min(sMin, w.s[b - 1]);
           if (!sicher[b]) continue;
-          // Teilstücke (nicht ganze Wörter) nur mit gut erkannten Buchstaben
-          if (kMax > (a === 0 && b === n ? K_GANZ_MAX : K_INNEN_MAX)) continue;
-          let liste = this.index.get(key);
-          if (!liste) this.index.set(key, (liste = []));
-          liste.push(wi, a, b);
+          if (sMin < (a === 0 && b === n ? S_GANZ_MIN : S_INNEN_MIN)) continue;
+          eintragen(key, wi, a, b);
         }
       }
     });
+    for (const [z, liste] of reserve) {
+      const fehlen = MIN_PROBEN - (this.index.get(z)?.length ?? 0) / 3;
+      if (fehlen <= 0) continue;
+      liste.sort((x, y) => y[0] - x[0]);
+      for (const [, wi, a] of liste.slice(0, fehlen)) eintragen(z, wi, a, a + 1);
+    }
   }
 
   // Abstände an echten Absetz-Stellen innerhalb von Wörtern (für Lücken zwischen Stücken)
@@ -236,8 +249,9 @@ export class Schrift {
     const offenR = tR === "s" || tR === "a";
     if (offenL && offenR) return SATZ.has(zielLinks) || SATZ.has(zielRechts) ? 0 : 0.15;
     if (offenL !== offenR) return SATZ.has(zielLinks) || SATZ.has(zielRechts) ? 0.1 : 0.7;
-    if (tL !== tR) return 1.4;
     let c =
+      (tL === tR ? 0 : 0.4) +
+      (tL === "t" ? 0 : 0.2) +
       0.75 * winkelDiff(wL.gIn[bL], wR.gIn[aR]) +
       0.75 * winkelDiff(wR.gOut[aR], wL.gOut[bL]) +
       1.6 * Math.abs((wL.gY[bL] || 0) - (wR.gY[aR] || 0));
@@ -270,8 +284,15 @@ export class Schrift {
           const b = liste[3 * k + 2];
           const w = this.woerter[wi];
           const n = w.z.length;
-          let c = 1.0 - 0.05 * (j - i);
-          c += 0.25 * Math.max(0, w.q - 2) * sorgfalt;
+          const ganz = a === 0 && b === n;
+          let c = 1.3 - 0.05 * (j - i);
+          let summe = 0;
+          let sMin = 100;
+          for (let q = a; q < b; q++) {
+            summe += w.s[q];
+            sMin = Math.min(sMin, w.s[q]);
+          }
+          c += sorgfalt * (0.8 * (1 - summe / (100 * (b - a))) + (ganz ? 0.3 : 0.6) * (1 - sMin / 100));
           // Wortanfang / Wortende
           if (i === 0 && a > 0) {
             const t = w.gt[a - 1];
@@ -279,9 +300,10 @@ export class Schrift {
           }
           if (j === N && b < n) {
             const t = w.gt[b - 1];
-            c += t === "a" ? 0.15 : t === "t" ? 0.4 : 1.0;
+            c += t === "a" ? 0.15 : t === "t" ? 0.4 : 0.9;
           }
-          c += 0.35 * (this.nutzung.get(wi * 64 + a) || 0);
+          // Abwechslung; ganze, echte Wörter dürfen sich aber eher wiederholen als zerstückelt werden
+          c += 0.35 * Math.min(ganz ? 2 : 5, this.nutzung.get(wi * 64 + a) || 0);
           c += rng.zahl() * 0.3;
           beginnt[i].push({ i, j, wi, a, b, c, best: Infinity, vor: null });
         }
@@ -356,7 +378,7 @@ export class Schrift {
       let dy = 0;
       if (letzter === null) {
         dx = -mnx;
-      } else if ((vorTyp === "t" || vorTyp === "h") && vorTyp === st.startTyp) {
+      } else if ("thc".includes(vorTyp) && "thc".includes(st.startTyp)) {
         dx = letzter[0] - h[0][0];
         dy = letzter[1] - h[0][1];
         verbinden = Math.abs(dy) < 0.55 && mnx + dx > maxXbisher - 1.2;

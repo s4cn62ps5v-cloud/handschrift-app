@@ -1,5 +1,7 @@
 """Erzeugt Probeseiten auf der GoodNotes-Vorlage (schmal liniert).
-Graue Vorgabe auf einer Linie, darunter eine freie Linie zum Schreiben."""
+Graue Vorgabe auf einer Linie, darunter eine freie Linie zum Schreiben.
+
+Aufruf: python3 probeseiten_erstellen.py VORLAGE.pdf ZIEL.pdf [TEXTE.txt]"""
 import sys
 import pymupdf as fitz
 
@@ -12,6 +14,14 @@ ERSTE_LINIE, ABSTAND, ANZAHL = 58.869, 17.865, 43
 sys.path.insert(0, __file__.rsplit("/", 2)[0] + "/pipeline")
 from probe_text import H, SEITEN  # noqa: E402
 
+if len(sys.argv) > 3:   # eigene Texte: "== Titel" beginnt eine neue Seite
+    SEITEN = []
+    for zeile in open(sys.argv[3], encoding="utf-8").read().splitlines():
+        if zeile.startswith("== "):
+            SEITEN.append((zeile[3:], []))
+        elif zeile.strip():
+            SEITEN[-1][1].append(zeile)
+
 vorlage = fitz.open(VORLAGE)
 doc = fitz.open()
 for nr, (titel, zeilen) in enumerate(SEITEN, 1):
@@ -22,8 +32,8 @@ for nr, (titel, zeilen) in enumerate(SEITEN, 1):
     s.insert_font(fontname="dvb", fontfile=FONT_B)
     kopf = (f"Probeseite {nr}/{len(SEITEN)} – {titel}:  Schreib jede graue Zeile in die freie Linie darunter, "
             "so wie du sonst auch schreibst (Kugelschreiber 0,35 mm).")
-    kopf2 = ("Überschriften (fett) mit 0,6 mm schreiben und unterstreichen. "
-             "Verschrieben? Bitte radieren, nicht durchstreichen.")
+    kopf2 = (("Überschriften (fett) mit 0,6 mm schreiben und unterstreichen. " if any(z.startswith(H) for z in zeilen) else "")
+             + "Verschrieben? Bitte radieren, nicht durchstreichen.")
     s.insert_text((28, 28), kopf, fontname="dv", fontsize=7, color=GRAU)
     s.insert_text((28, 39), kopf2, fontname="dv", fontsize=7, color=GRAU)
     for i, z in enumerate(zeilen):

@@ -1,0 +1,367 @@
+"""Lernendes Buchstabenmodell (segmentales, global normiertes Modell).
+
+Ein kleines neuronales Netz bewertet jedes mögliche Teilstück (zwischen zwei Schnittkandidaten)
+als Buchstabe. Trainiert wird die Wahrscheinlichkeit des richtigen Wortes gegenüber ALLEN
+anderen Lesarten und Zerlegungen. Dadurch bekommen halbe Buchstaben und "Buchstabe + Rest"
+schlechte Noten. Die Lage der Grenzen lernt das Modell dabei selbst.
+
+Kreuzweise Auswertung: jedes Wort wird von einem Modell beurteilt, das es nie gesehen hat.
+
+Aufruf: python3 lernen.py seiten.json ausrichtung.json ERGEBNIS.pkl [--runden 24] [--falten 4]
+                           [--wahrheit trennungen.json] [--falte 0,1]  (Teilläufe parallel)
+"""
+import json
+import pickle
+import sys
+import time
+from collections import Counter
+from multiprocessing import get_context
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+import optax
+
+sys.path.insert(0, __file__.rsplit("/", 1)[0])
+from merkmale import (D_MERKMAL, K_SPANNE, N_FORM, N_KONTEXT, bahn_und_kandidaten,  # noqa: E402
+                      punkte_oben, wort_merkmale)
+
+EIMER = [12, 18, 26, 38, 56, 84]
+L_MAX = {12: 8, 18: 11, 26: 14, 38: 18, 56: 24, 84: 30}
+BREIT = 224
+NEG = -1e6
+OBEN_ENDEND = set("oöOÖvwVW")   # diese Buchstaben enden oben: danach kein tiefer Schnitt
+
+
+def arg(name, std):
+    return type(std)(sys.argv[sys.argv.index(name) + 1]) if name in sys.argv else std
+
+
+# --------------------------------------------------------------------------- Daten
+
+_S = None
+
+
+def _init(pfad):
+    global _S
+    _S = json.load(open(pfad))
+
+
+def _merk(w):
+    s = _S[w["seite"]]
+    a = w["ausr"]
+    P, st, X, Y, k = bahn_und_kandidaten(s, a["haupt"], w["bl"], w["xh"], w["neigung"])
+    if len(k) + 2 > EIMER[-1]:
+        return None
+    return wort_merkmale(st, X, Y, k, punkte_oben(s, a["nach"], w["bl"], w["xh"], w["neigung"]))
+
+
+def daten_laden(seiten_pfad, woerter):
+    with get_context("forkserver").Pool(4, initializer=_init, initargs=(seiten_pfad,)) as p:
+        return p.map(_merk, woerter, chunksize=50)
+
+
+# --------------------------------------------------------------------------- Netz
+
+def netz_init(key, C):
+    dims = [D_MERKMAL + 4, BREIT, BREIT, C]
+    ps = []
+    for i, k in enumerate(jax.random.split(key, len(dims) - 1)):
+        g = 0.05 if i == len(dims) - 2 else 1.0
+        ps.append((jax.random.normal(k, (dims[i], dims[i + 1])) * g * np.sqrt(2 / dims[i]), jnp.zeros(dims[i + 1])))
+    return ps
+
+
+SKALA = jnp.array(np.concatenate([
+    np.full(N_FORM, 1.2), np.full(N_FORM, 1.5), np.full(4 * N_KONTEXT, 2.0), np.full(4, 1.0),
+    [1.0, 1.0, 1.5, 1.0, 1.0, 1.5, 1.0]]), dtype=jnp.float32)
+
+
+def verformen(F, key):
+    """Zufällige Neigung, Größe, Höhenlage je Wort (Schätzfehler von Grundlinie/x-Höhe/Neigung)."""
+    B = F.shape[0]
+    k1, k2, k3, k4, k5 = jax.random.split(key, 5)
+    e = lambda k, sd: (jax.random.normal(k, (B,)) * sd)[:, None, None, None]  # noqa: E731
+    sx, sy, ty, sl = 1 + e(k1, .08), 1 + e(k2, .07), e(k3, .07), e(k4, .09)
+    n, c = N_FORM, N_KONTEXT
+    x, y = F[..., :n], F[..., n:2 * n]
+    y0, y1 = y[..., :1], y[..., -1:]
+    x2 = sx * (x + sl * (y - y0))
+    y2 = sy * y + ty
+    z = 2 * n
+    kon = []
+    for _ in range(2):
+        dx, dy = F[..., z:z + c], F[..., z + c:z + 2 * c]
+        kon += [sx * (dx + sl * dy), sy * dy]
+        z += 2 * c
+    del y1
+    rest = F[..., z:]
+    neu = rest.at[..., 4].set(x2.max(-1) - x2.min(-1)).at[..., 5].set(sy[..., 0] * rest[..., 5] - ty[..., 0]) \
+        .at[..., 6].set(sy[..., 0] * rest[..., 6] + ty[..., 0])
+    F2 = jnp.concatenate([x2, y2] + kon + [neu], -1)
+    return F2 + jax.random.normal(k5, F2.shape) * 0.012
+
+
+def punkte(ps, F, key=None):
+    """Bewertung aller Teilstücke: [B, M, K, C]"""
+    if key is not None:
+        key, k = jax.random.split(key)
+        F = verformen(F, k)
+    h = F * SKALA
+    h = jnp.concatenate([h, F[..., N_FORM - 1:N_FORM], F[..., N_FORM:N_FORM + 1] - F[..., 2 * N_FORM - 1:2 * N_FORM],
+                         jnp.square(F[..., 2 * N_FORM + 4 * N_KONTEXT + 4:2 * N_FORM + 4 * N_KONTEXT + 5]),
+                         jnp.ones(F.shape[:-1] + (1,))], -1)
+    for i, (W, b) in enumerate(ps):
+        h = h @ W + b
+        if i < len(ps) - 1:
+            h = jax.nn.gelu(h)
+            if key is not None:
+                key, k = jax.random.split(key)
+                h = h * jax.random.bernoulli(k, 0.8, h.shape) / 0.8
+    return h
+
+
+# --------------------------------------------------------------------------- Vorwärts/Rückwärts
+
+def nenner(s, maske, M):
+    """log-Summe aller Lesarten eines Wortes. s [Mmax,K,C]"""
+    e = jnp.where(maske, jax.nn.logsumexp(s, -1), NEG)
+
+    def schritt(puffer, eb):
+        a = jax.nn.logsumexp(puffer + eb)
+        return jnp.concatenate([a[None], puffer[:-1]]), a
+    start = jnp.full(K_SPANNE, NEG).at[0].set(0.0)
+    _, al = jax.lax.scan(schritt, start, e[1:])
+    return al[M - 2]
+
+
+def zaehler(s, maske, M, text, L, erlaubt):
+    """log-Summe aller Zerlegungen mit dem vorgegebenen Text. erlaubt [Mmax, Lmax]: Grenze b nach Buchstabe l"""
+    Lm = text.shape[0]
+    e = jnp.where(maske[..., None], s[:, :, text], NEG)   # [M,K,L]
+
+    def schritt(puffer, x):
+        eb, erl = x
+        vor = puffer[:, :Lm]
+        a = jax.nn.logsumexp(vor + eb, 0) + erl
+        neu = jnp.concatenate([jnp.array([NEG]), a])
+        return jnp.concatenate([neu[None], puffer[:-1]]), neu
+    start = jnp.full((K_SPANNE, Lm + 1), NEG).at[0, 0].set(0.0)
+    _, al = jax.lax.scan(schritt, start, (e[1:], erlaubt[1:]))
+    return al[M - 2, L]
+
+
+def verlust(ps, F, maske, M, text, L, erl, gew, key):
+    s = punkte(ps, F, key)
+    n = jax.vmap(nenner)(s, maske, M)
+    z = jax.vmap(zaehler)(s, maske, M, text, L, erl)
+    v = (n - z) / jnp.maximum(L, 1)
+    v = jnp.where(z < NEG / 2, 0.0, v)
+    # falsch gelesene Wörter: großer Verlust wird gedämpft
+    v = 6.0 * jnp.tanh(v / 6.0)
+    return (v * gew).sum() / (gew.sum() + 1e-6)
+
+
+def beurteilen(ps, F, maske, M, text, L, erl):
+    """Pro Wort: log P(Text), freie Lesart-Wahrscheinlichkeiten je Teilstück und Zähler-Posterior."""
+    s = punkte(ps, F)
+
+    def eins(s, maske, M, text, L, erl):
+        n, gn = jax.value_and_grad(lambda q: nenner(q, maske, M))(s)
+        z, gz = jax.value_and_grad(lambda q: zaehler(q, maske, M, text, L, erl))(s)
+        return n, z, gn, gz
+    return (s,) + jax.vmap(eins)(s, maske, M, text, L, erl)
+
+
+# --------------------------------------------------------------------------- Ablauf
+
+def eimer_bauen(woerter, merk, index):
+    eimer = {}
+    for i, (w, m) in enumerate(zip(woerter, merk)):
+        if m is None:
+            continue
+        M = len(m[2])
+        t = w["text"]
+        for e in EIMER:
+            if M <= e and len(t) <= L_MAX[e] and len(t) < M:
+                eimer.setdefault(e, []).append(i)
+                break
+    erg = {}
+    for e, ids in eimer.items():
+        n, Lm = len(ids), L_MAX[e]
+        F = np.zeros((n, e, K_SPANNE, D_MERKMAL), np.float32)
+        mk = np.zeros((n, e, K_SPANNE), bool)
+        Ms, Ls = np.zeros(n, np.int32), np.zeros(n, np.int32)
+        T = np.zeros((n, Lm), np.int32)
+        erl = np.zeros((n, e, Lm), np.float32)
+        for r, i in enumerate(ids):
+            f, m, pos, typ, h = merk[i]
+            t = woerter[i]["text"]
+            M = len(pos)
+            F[r, :M], mk[r, :M], Ms[r], Ls[r] = f, m, M, len(t)
+            T[r, :len(t)] = [index.get(c, 0) for c in t]
+            for l, c in enumerate(t[:-1]):
+                if c in OBEN_ENDEND:
+                    for b in range(1, M - 1):
+                        if typ[b] != "absetzen" and h[b] > -0.35:
+                            erl[r, b, l] = NEG
+                if c in "oöOÖ":
+                    for b in range(1, M - 1):
+                        if typ[b] == "ecke":
+                            erl[r, b, l] = -2.0
+            g = woerter[i].get("grenzen_fest")   # von Hand getrennt: nur Schnitte nahe der Markierung
+            for l, stellen in enumerate(g or []):
+                abst = np.min([np.abs(pos[1:M - 1] - s) for s in stellen], 0)
+                erl[r, 1:M - 1, l] = np.where(abst <= max(6, abst.min()), 0.0, NEG)
+        erg[e] = dict(ids=np.array(ids), F=F, maske=mk, M=Ms, text=T, L=Ls, erl=erl)
+    return erg
+
+
+def trainieren(eimer, gewicht, C, runden, seed, log=""):
+    key = jax.random.PRNGKey(seed)
+    ps = netz_init(key, C)
+    bs = {12: 48, 18: 40, 26: 28, 38: 18, 56: 12, 84: 8}
+    train = {e: np.flatnonzero(gewicht[d["ids"]] > 0) for e, d in eimer.items()}
+    schritte = sum(int(np.ceil(len(t) / bs[e])) for e, t in train.items()) * runden
+    opt = optax.chain(optax.clip_by_global_norm(1.0),
+                      optax.adamw(optax.warmup_cosine_decay_schedule(1e-4, 2.5e-3, schritte // 15, schritte, 3e-5),
+                                  weight_decay=0.02))
+    zustand = opt.init(ps)
+
+    @jax.jit
+    def schritt(ps, zustand, b, key):
+        v, g = jax.value_and_grad(verlust)(ps, *b, key)
+        u, zustand = opt.update(g, zustand, ps)
+        return optax.apply_updates(ps, u), zustand, v
+    rng = np.random.default_rng(seed)
+    for r in range(runden):
+        t0 = time.time()
+        plan = []
+        for e, t in train.items():
+            q = rng.permutation(t)
+            plan += [(e, np.resize(q[i:i + bs[e]], bs[e])) for i in range(0, len(q), bs[e])]
+        rng.shuffle(plan)
+        vs = []
+        for e, ix in plan:
+            d = eimer[e]
+            key, k = jax.random.split(key)
+            b = tuple(d[n][ix] for n in ("F", "maske", "M", "text", "L", "erl")) + (gewicht[d["ids"][ix]],)
+            ps, zustand, v = schritt(ps, zustand, b, k)
+            vs.append(float(v))
+        if r % 4 == 0 or r == runden - 1:
+            print(f"{log} Runde {r + 1}/{runden}: Verlust {np.mean(vs):.3f} ({time.time() - t0:.0f} s)", flush=True)
+    return ps
+
+
+def beste_lesart(s, maske, M, zeichen):
+    """Viterbi ohne Vorgabe: (Text, Grenzen)"""
+    e = s.max(-1)
+    c = s.argmax(-1)
+    best = np.full(M, -np.inf)
+    best[0] = 0
+    vor = np.zeros(M, int)
+    for b in range(1, M):
+        for k in range(min(K_SPANNE, b)):
+            if maske[b, k] and best[b - 1 - k] + e[b, k] > best[b]:
+                best[b] = best[b - 1 - k] + e[b, k]
+                vor[b] = k
+    if not np.isfinite(best[M - 1]):
+        return "", []
+    b, t, g = M - 1, [], []
+    while b > 0:
+        t.append(zeichen[c[b, vor[b]]])
+        b = b - 1 - vor[b]
+        g.append(b)
+    return "".join(t[::-1]), g[::-1]
+
+
+def erzwungen(s, maske, M, text, erl, index):
+    """Viterbi mit Vorgabe-Text: Kandidatennummern der Grenzen [0, ..., M-1]"""
+    n = len(text)
+    D = np.full((n + 1, M), -np.inf)
+    Z = np.zeros((n + 1, M), int)
+    D[0, 0] = 0
+    for l in range(1, n + 1):
+        c = index.get(text[l - 1], 0)
+        for b in range(l, M):
+            for k in range(min(K_SPANNE, b)):
+                v = D[l - 1, b - 1 - k]
+                if maske[b, k] and v > -np.inf:
+                    v = v + s[b, k, c] + erl[b, l - 1]
+                    if v > D[l, b]:
+                        D[l, b], Z[l, b] = v, k
+    if D[n, M - 1] < NEG / 2:
+        return None
+    b, g = M - 1, [M - 1]
+    for l in range(n, 0, -1):
+        b = b - 1 - Z[l, b]
+        g.append(b)
+    return g[::-1]
+
+
+def main():
+    seiten_pfad, ausr_pfad, ziel = sys.argv[1:4]
+    runden, falten = arg("--runden", 24), arg("--falten", 4)
+    alle = json.load(open(ausr_pfad))["woerter"]
+    woerter = [dict(w, nr=i) for i, w in enumerate(alle) if w.get("ausr")]
+    if "--wahrheit" in sys.argv:   # Ergebnis von trennseiten.py lesen
+        wahr = {(v["seite"], tuple(v["ids"])): v for v in json.load(open(arg("--wahrheit", "")))}
+        for w in woerter:
+            v = wahr.get((w["seite"], tuple(w["ids"])))
+            if v and not v.get("verwerfen"):
+                w["grenzen_fest"] = v["grenzen"]
+        woerter = [w for w in woerter if not wahr.get((w["seite"], tuple(w["ids"])), {}).get("verwerfen")]
+    n0 = arg("--nur", 0)
+    if n0:
+        woerter = woerter[:n0]
+    zaehl = Counter(c for w in woerter for c in w["text"])
+    zeichen = ["□"] + sorted(c for c, n in zaehl.items() if n >= 5)
+    index = {c: i for i, c in enumerate(zeichen)}
+    t0 = time.time()
+    merk = daten_laden(seiten_pfad, woerter)
+    print(f"{len(woerter)} Wörter, {len(zeichen)} Zeichen, Merkmale {time.time() - t0:.0f} s", flush=True)
+    eimer = eimer_bauen(woerter, merk, index)
+    del merk
+    for e, d in sorted(eimer.items()):
+        print(" Eimer", e, len(d["ids"]))
+    grund = np.array([0.0 if w["stift"] >= 1.1 and not w.get("grenzen_fest") else
+                      (3.0 if w.get("grenzen_fest") else 2.0 if w["quelle_text"] == "vorgabe" else 1.0) for w in woerter],
+                     dtype=np.float32)
+    # Falten nach Zeilen, damit Nachbarwörter zusammenbleiben
+    falte = np.array([hash((w["seite"], w["zeile"])) % falten for w in woerter])
+    beurteilt = jax.jit(beurteilen)
+    ergebnis = [None] * len(woerter)
+    modelle = []
+    nur = [int(x) for x in arg("--falte", ",".join(map(str, range(falten)))).split(",")]
+    for f in nur:
+        ps = trainieren(eimer, np.where(falte == f, 0, grund).astype(np.float32), len(zeichen), runden, 11 + f, f"[{f}]")
+        modelle.append(jax.tree.map(np.asarray, ps))
+        treffer = zeich = fehler = 0
+        for e, d in eimer.items():
+            t = np.flatnonzero(falte[d["ids"]] == f)
+            for i in range(0, len(t), 32):
+                ix = np.resize(t[i:i + 32], 32)
+                s, n, z, gn, gz = [np.asarray(v) for v in beurteilt(ps, *[d[k][ix] for k in ("F", "maske", "M", "text", "L", "erl")])]
+                for r in range(min(32, len(t) - i)):
+                    nr = d["ids"][ix[r]]
+                    w, M, mk = woerter[nr], int(d["M"][ix[r]]), d["maske"][ix[r]]
+                    frei, _ = beste_lesart(s[r], mk, M, zeichen)
+                    g = erzwungen(s[r], mk, M, w["text"], d["erl"][ix[r]], index)
+                    if g is None:
+                        continue
+                    seg = [(g[l + 1], g[l + 1] - g[l] - 1, index.get(c, 0)) for l, c in enumerate(w["text"])]
+                    ergebnis[nr] = {
+                        "lp": float(z[r] - n[r]), "frei": frei, "grenzen": g,
+                        "p_frei": [round(float(gn[r][q]), 3) for q in seg],      # sieht das Modell genau diesen Buchstaben hier?
+                        "p_text": [round(float(gz[r][q]), 3) for q in seg],      # Lage der Grenzen, wenn der Text stimmt
+                    }
+                    treffer += frei == w["text"]
+                    zeich += 1
+        print(f"[{f}] ungesehene Wörter exakt gelesen: {treffer}/{zeich} = {treffer / max(zeich, 1):.3f}", flush=True)
+    pickle.dump({"zeichen": zeichen, "modelle": modelle, "ergebnis": ergebnis,
+                 "schluessel": [w.get("nr") for w in woerter]}, open(ziel, "wb"))
+    print("gespeichert", ziel)
+
+
+if __name__ == "__main__":
+    main()

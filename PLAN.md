@@ -51,9 +51,16 @@ Ausgabe: PDF (Vorlage + Schrift als Vektor, als neue Seite importierbar) und PNG
    verbinden; Buchstabengrenzen per dynamischer Programmierung finden (Schnitt an Absetzstellen,
    Tälern oder Hochpunkten). Buchstaben-Formmodelle werden in 6 Runden gelernt (EM).
    Für jede Grenze wird eine Sicherheits-Marge berechnet (Kostenabstand zur nächstbesten Lage).
-4. `paket_bauen.py`: Schriftpaket (JSON, gzip) mit allen gut erkannten Wörtern, Grenzen,
+4. `merkmale.py` + `lernen.py`: kleines neuronales Netz, das jedes mögliche Teilstück eines Wortes als
+   Buchstabe bewertet. Trainiert wird das richtige Wort gegen alle anderen Lesarten und Zerlegungen
+   (segmentales Modell, global normiert); die Lage der Grenzen lernt es selbst. Vierfach kreuzweise:
+   jedes Wort wird von einem Modell beurteilt, das es nie gesehen hat. Ergebnis je Wort: Lesbarkeit,
+   Note je Buchstabe, Sicherheit je Grenze.
+5. `paket_bauen.py`: Schriftpaket (JSON, gzip) nur mit sauber lesbaren Wörtern, neuen Grenzen, Noten,
    nachträglichen Strichen (i-Punkte usw.), Unterstrichen und Layout-Statistiken.
    Satzzeichen/Pfeile werden auf Vollständigkeit geprüft.
+6. `trennseiten.py` (optional): PDF mit eigenen Wörtern, bei denen die Trennung unsicher ist. Rote
+   Striche aus GoodNotes werden zurückgelesen und als feste Grenzen ins Training übernommen.
 - Erkenntnisse: die meisten Wörter sind komplett verbunden geschrieben; das „t“ hat keinen
   Querstrich (hohe Schlaufe); nach Überschriften bleibt meist eine Zeile frei; Grundlinie im Mittel
   ca. 0,2 x-Höhen über der Linie; x-Höhe im Mittel 5,4 pt (je nach Heft 5,2–5,8 pt).
