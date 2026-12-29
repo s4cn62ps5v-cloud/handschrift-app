@@ -2,11 +2,15 @@
 
 Erstellen:  python3 trennseiten.py erstellen seiten.json ausrichtung.json lernen.pkl[,weitere.pkl] TRENN.pdf TRENN.json [--seiten 2]
 Auswerten:  python3 trennseiten.py lesen TRENN_ausgefuellt.pdf TRENN.json trennungen.json
+Eintragen:  python3 trennseiten.py anwenden trennungen.json ausrichtung.json [anmerkungen.json]
+            anmerkungen.json: {"verwerfen": ["verschriebenes Wort", ...]}
 
 Jedes Wort steht vergrößert auf der Seite, die Buchstaben abwechselnd blau und grün,
 so wie das Programm sie im Moment trennt. In GoodNotes wird rot korrigiert:
   * Trennung stimmt            -> nichts tun
-  * Trennung falsch            -> rote Striche an ALLEN Buchstabengrenzen dieses Wortes
+  * Trennung falsch            -> rote Striche an den Buchstabengrenzen (auch nur an einzelnen);
+                                  zwei dicht folgende Striche umschließen den Übergang zwischen zwei Buchstaben
+  * Strich gehört nicht dazu   -> rot auskritzeln
   * falsch gelesen/unordentlich -> das Wort waagerecht rot durchstreichen
 """
 import json
@@ -85,7 +89,7 @@ def erstellen(seiten_pfad, ausr_pfad, pkl, ziel_pdf, ziel_json, n_seiten):
         s.insert_font(fontname="dvb", fontfile=FONT_B)
         s.insert_text((RAND_X, 30), f"Trennseite {sn + 1} von {n_seiten}", fontname="dvb", fontsize=12, color=(0.1, 0.1, 0.1))
         for i, t in enumerate(["Blau und Grün wechseln sich bei jedem Buchstaben ab: So trennt das Programm im Moment.",
-                               "Stimmt alles?  Nichts tun.      Falsch getrennt?  Mit rotem Stift kurze senkrechte Striche an ALLE Grenzen in diesem Wort.",
+                               "Stimmt alles?  Nichts tun.      Falsch getrennt?  Mit rotem Stift kurze Striche dorthin, wo ein Buchstabe aufhört.",
                                "Falsch gelesen oder zu unordentlich?  Das ganze Wort waagerecht rot durchstreichen."]):
             s.insert_text((RAND_X, 46 + 12 * i), t, fontname="dv", fontsize=7.6, color=GRAU)
         for z in range(ZEILEN + 1):
@@ -134,23 +138,61 @@ def erstellen(seiten_pfad, ausr_pfad, pkl, ziel_pdf, ziel_json, n_seiten):
 
 # ------------------------------------------------------------------ Auswerten
 
-def schnittstellen(P, linie, radius=2.2):
-    """Indizes der Bahn P, an denen sie dem roten Strich am nächsten kommt (je Vorbeigang einer)."""
-    t = np.linspace(0, len(linie) - 1, max(2, 12 * len(linie)))
-    L = np.stack([np.interp(t, np.arange(len(linie)), linie[:, k]) for k in (0, 1)], 1)
-    d = np.hypot(P[:, None, 0] - L[None, :, 0], P[:, None, 1] - L[None, :, 1]).min(1)
-    nah = np.flatnonzero(d <= max(radius, d.min() + 0.01))
-    laeufe = np.split(nah, np.flatnonzero(np.diff(nah) > 1) + 1)
-    # läuft die Bahn länger am Strich entlang, gelten mehrere Stellen als möglich
-    return sorted({int(i) for x in laeufe for i in [x[d[x].argmin()], *x[::6]]})
+def dicht(linie, n=8):
+    t = np.linspace(0, len(linie) - 1, max(2, n * len(linie)))
+    return np.stack([np.interp(t, np.arange(len(linie)), linie[:, k]) for k in (0, 1)], 1)
+
+
+def schnittstellen(Q, linie):
+    """Stellen der Bahn Q, die ein roter Strich trifft (je Vorbeigang eine); leer, wenn es kein Trennstrich ist
+    (Beschriftung, Pfeil, Kritzelei)."""
+    L = np.hypot(*np.diff(linie, axis=0).T).sum()
+    if not 2 < L < 16 or np.hypot(*(linie[-1] - linie[0])) < 0.62 * L:
+        return []
+    l = dicht(linie)
+    d = np.hypot(Q[:, None, 0] - l[None, :, 0], Q[:, None, 1] - l[None, :, 1]).min(1)
+    if d.min() > 2:
+        return []
+    nah = np.flatnonzero(d <= max(1.0, d.min() + 0.15))
+    return [int(x[d[x].argmin()]) for x in np.split(nah, np.flatnonzero(np.diff(nah) > 1) + 1)]
+
+
+def striche_zuordnen(marken, grenzen, s):
+    """Rote Striche (Listen möglicher Stellen, von links nach rechts) den Buchstabengrenzen zuordnen.
+    Nicht jede Grenze muss markiert sein. Zwei dicht folgende Striche umschließen einen Übergang.
+    s: Bogenlänge in x-Höhen. Ergebnis: je Grenze None oder [von, bis]."""
+    N = len(s) - 1
+    bogen = lambda p: s[min(p, N)]  # noqa: E731
+    zustaende = {(-1, 2, -1): (0.0, ())}   # (letzte Grenze, Striche dort, letzte Stelle) -> (Kosten, Weg)
+    for m in marken:
+        neu = {}
+
+        def setze(k, v, w):
+            if k not in neu or v < neu[k][0]:
+                neu[k] = (v, w)
+        for (l, c, p), (v, w) in zustaende.items():
+            for q in m:
+                if q < p - 6:
+                    continue
+                if c == 1 and bogen(q) - bogen(p) < 2.2:
+                    setze((l, 2, q), v + 0.6 * abs(bogen(q) - bogen(grenzen[l])) + 0.25
+                          + max(0, bogen(q) - bogen(p) - 1.4), w + ((l, q),))
+                for l2 in range(l + 1, len(grenzen)):
+                    setze((l2, 1, q), v + abs(bogen(q) - bogen(grenzen[l2])), w + ((l2, q),))
+            setze((l, c, p), v + 2.5, w)
+        zustaende = neu
+    weg = min(zustaende.values(), key=lambda t: t[0])[1]
+    erg = [None] * len(grenzen)
+    for l, q in weg:
+        erg[l] = [min(q, *(erg[l] or [q])), max(q, *(erg[l] or [q]))]
+    return erg
 
 
 def lesen(pdf, karte_pfad, ziel):
     karte = json.load(open(karte_pfad))
     seiten = json.load(open(karte["seiten_json"]))
-    doc = fitz.open(pdf)
     rote = []
-    for s in doc:
+    for s in fitz.open(pdf):
         rs = []
         for d in s.get_drawings():
             if d["type"] == "s" and d.get("color") and rot(rgb255(d["color"])):
@@ -162,33 +204,60 @@ def lesen(pdf, karte_pfad, ziel):
     for k in karte["woerter"]:
         x0, y0, x1, y1 = k["feld"]
         hier = [r for r in rote[k["trennseite"]] if x0 <= r[:, 0].mean() <= x1 and y0 <= r[:, 1].mean() <= y1]
-        P, *_ = bahn_und_kandidaten(seiten[k["seite"]], k["haupt"], k["bl"], k["xh"], k["neigung"])
-        Q = np.stack([k["bx"] + (P[:, 0] - k["x0"]) * k["f"], k["by"] + (P[:, 1] - k["bl"]) * k["f"]], 1)
+        if not hier:
+            stat["ohne Striche"] += 1
+            continue
+        seite = seiten[k["seite"]]
+        P, st, X, Y, _ = bahn_und_kandidaten(seite, k["haupt"], k["bl"], k["xh"], k["neigung"])
+        T = lambda p: np.stack([k["bx"] + (p[:, 0] - k["x0"]) * k["f"], k["by"] + (p[:, 1] - k["bl"]) * k["f"]], 1)  # noqa: E731
+        Q = T(P)
         e = {"seite": k["seite"], "ids": k["ids"], "text": k["text"]}
         breit = np.ptp(Q[:, 0])
-        if any(np.ptp(r[:, 0]) > 0.5 * breit and np.ptp(r[:, 0]) > 2 * np.ptp(r[:, 1]) for r in hier):
+        if any(np.ptp(r[:, 0]) > 0.5 * breit and np.ptp(r[:, 0]) > 2 * np.ptp(r[:, 1])
+               and r[:, 1].mean() > Q[:, 1].min() for r in hier):
             e["verwerfen"] = True
             stat["durchgestrichen"] += 1
-        elif not hier:
-            e["grenzen"] = [[g] for g in k["grenzen"]]
-            stat["bestätigt"] += 1
-        else:
-            hier.sort(key=lambda r: r[:, 0].mean())
-            n = len(k["text"]) - 1
-            if len(hier) != n:
-                stat["Anzahl passt nicht"] += 1
-                print(f"Trennseite {k['trennseite'] + 1}: {k['text']}: {len(hier)} rote Striche, erwartet {n}")
-                continue
-            g = [schnittstellen(Q, r) for r in hier]
-            # fast übereinanderliegende Striche: Reihenfolge offenlassen, das Modell entscheidet
-            x = [r[:, 0].mean() for r in hier]
-            for i in range(len(g) - 1):
-                if x[i + 1] - x[i] < 3:
-                    g[i] = g[i + 1] = sorted(set(g[i]) | set(g[i + 1]))
-            e["grenzen"] = g
-            stat["korrigiert"] += 1
+            erg.append(e)
+            continue
+        d = np.where(np.isin(np.arange(1, len(P)), st), 0, np.hypot(np.diff(X), np.diff(Y)))
+        marken = sorted(((r[:, 0].mean(), schnittstellen(Q, r)) for r in hier), key=lambda x: x[0])
+        e["grenzen"] = striche_zuordnen([m for _, m in marken if m], k["grenzen"], np.concatenate([[0], np.cumsum(d)]))
+        # rot ausgekritzelte Striche gehören nicht zum Wort
+        kritzel = [r for r in hier if np.hypot(*np.diff(r, axis=0).T).sum() > max(20, 3 * np.hypot(*(r[-1] - r[0])))]
+        e["streichen"] = []
+        for i in k["ids"]:
+            p = T(np.array([q for t in seite["striche"][i]["teile"] for q in t], dtype=float))
+            for r in kritzel:
+                if (p.min(0) > r.min(0) - 3).all() and (p.max(0) < r.max(0) + 3).all():
+                    e["streichen"].append(i)
+        stat["Wörter mit Strichen"] += 1
+        stat["markierte Grenzen"] += sum(g is not None for g in e["grenzen"])
+        stat["Übergänge (Doppelstrich)"] += sum(g is not None and g[1] > g[0] for g in e["grenzen"])
+        stat["ausgekritzelt"] += len(e["streichen"])
         erg.append(e)
     json.dump(erg, open(ziel, "w"), ensure_ascii=False)
+    print(dict(stat))
+
+
+def anwenden(trennungen_pfad, ausr_pfad, anmerkungen_pfad=None):
+    """Handtrennungen in die Ausrichtung eintragen (grenzen_fest), Ausgekritzeltes entfernen."""
+    ausr = json.load(open(ausr_pfad))
+    wahr = {(v["seite"], tuple(v["ids"])): v for v in json.load(open(trennungen_pfad))}
+    verwerfen = set(json.load(open(anmerkungen_pfad))["verwerfen"]) if anmerkungen_pfad else set()
+    stat = Counter()
+    for w in ausr["woerter"]:
+        v = wahr.get((w["seite"], tuple(w["ids"])))
+        if not v or not w.get("ausr"):
+            continue
+        if v.get("verwerfen") or v["text"] in verwerfen:
+            w["ausr"] = None
+            stat["verworfen"] += 1
+            continue
+        w["text"], w["grenzen_fest"] = v["text"], v["grenzen"]
+        for art in ("haupt", "nach"):
+            w["ausr"][art] = [i for i in w["ausr"][art] if i not in v["streichen"]]
+        stat["eingetragen"] += 1
+    json.dump(ausr, open(ausr_pfad, "w"), ensure_ascii=False)
     print(dict(stat))
 
 
@@ -196,5 +265,7 @@ if __name__ == "__main__":
     if sys.argv[1] == "erstellen":
         n = int(sys.argv[sys.argv.index("--seiten") + 1]) if "--seiten" in sys.argv else 2
         erstellen(*sys.argv[2:7], n)
+    elif sys.argv[1] == "anwenden":
+        anwenden(*sys.argv[2:5])
     else:
         lesen(*sys.argv[2:5])

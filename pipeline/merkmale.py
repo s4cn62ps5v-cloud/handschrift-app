@@ -2,7 +2,8 @@
 
 Bahn eines Wortes in x-Höhen: X entschrägt, Y ab Grundlinie (nach unten positiv).
 Kandidaten: Absetzstellen, alle Tiefpunkte (auch die hohen Durchhänge nach o, v, w, b, r),
-Hochpunkte und scharfe Ecken.
+Hochpunkte, scharfe Ecken und die Stelle, an der ein Aufstrich aus der Unterlänge die Grundlinie
+wieder verlassen hat (dort endet z. B. das g nach seiner Schleife).
 """
 import numpy as np
 
@@ -12,6 +13,7 @@ SCHRITT = 0.25
 K_SPANNE = 18          # höchstens so viele Kandidaten je Buchstabe
 N_FORM = 20            # Formpunkte je Segment
 N_KONTEXT = 3
+AUF_HOEHE = -0.25      # Höhe (x-Höhen, nach oben negativ) des Schnitts nach einer Schleife unter der Grundlinie
 MAX_BREITE = 3.6       # x-Höhen
 D_MERKMAL = 2 * N_FORM + 4 * N_KONTEXT + 4 + 7
 
@@ -71,6 +73,13 @@ def bahn_und_kandidaten(seite, haupt, bl, xh, neigung):
                 if all(abs(i[j] - q) > nah for q in belegt) and -1.5 < y[i[j]] < 0.3:
                     belegt.append(int(i[j]))
                     ex.append((int(i[j]), "ecke"))
+        # Aufstrich aus der Unterlänge (g, j, y, G, J): Ende der Schleife knapp über der Grundlinie
+        grenzen = [i for i, k in zickzack(y, 0.035)] + [b - a - 1]
+        for (i, k), ende in zip(zickzack(y, 0.035), grenzen[1:]):
+            if k == "tal" and y[i] > 0.4 and y[ende] < AUF_HOEHE - 0.1:
+                j = i + int(np.argmax(y[i:ende + 1] <= AUF_HOEHE))
+                if all(abs(j - q) > 2 for q in belegt) and 2 <= j < b - a - 2:
+                    ex.append((j, "auf"))
         kand += [(int(a + i), t) for i, t in ex]
     kand.sort()
     return P, starts, X, Y, kand

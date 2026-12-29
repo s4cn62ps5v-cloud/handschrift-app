@@ -10,7 +10,8 @@ Kreuzweise Auswertung: jedes Wort wird von einem Modell beurteilt, das es nie ge
 Aufruf: python3 lernen.py seiten.json ausrichtung.json ERGEBNIS.pkl [--runden 24] [--falten 4]
                            [--start vorher1.pkl,vorher2.pkl]  (mit früheren Modellen weitermachen und
                             deren Urteil nutzen, um Lesefehler der Texterkennung zu berichtigen)
-                           [--wahrheit trennungen.json] [--falte 0,1]  (Teilläufe parallel)
+                           [--falte 0,1]  (Teilläufe parallel)
+Von Hand gesetzte Trennungen (grenzen_fest) trägt "trennseiten.py anwenden" in die Ausrichtung ein.
 """
 import json
 import pickle
@@ -26,7 +27,7 @@ import numpy as np
 import optax
 
 sys.path.insert(0, __file__.rsplit("/", 1)[0])
-from merkmale import (D_MERKMAL, K_SPANNE, N_FORM, N_KONTEXT, bahn_und_kandidaten,  # noqa: E402
+from merkmale import (D_MERKMAL, K_SPANNE, N_FORM, N_KONTEXT, SCHRITT, bahn_und_kandidaten,  # noqa: E402
                       punkte_abtrennen, punkte_oben, wort_merkmale)
 
 EIMER = [12, 18, 26, 38, 56, 84]
@@ -34,7 +35,13 @@ L_MAX = {12: 8, 18: 11, 26: 14, 38: 18, 56: 24, 84: 30}
 BREIT = 224
 NEG = -1e6
 SCHARF = 0.15
-OBEN_ENDEND = set("oöOÖvwVW")   # diese Buchstaben enden oben: danach kein tiefer Schnitt
+VOR, NACH = 0.6, 0.25   # x-Höhen: so weit vor/hinter einem roten Trennstrich darf der Schnittkandidat liegen
+# Trennregeln, gemessen an den von Hand gesetzten Trennstrichen: Geschnitten wird, wo der Buchstabe fertig
+# ist, also am Tiefpunkt nach seinem letzten Abstrich (nicht am Hochpunkt davor), beim r oben am Häkchen,
+# bei H, A, F ... auf dem Querstrich und bei g, j, y erst nach der Schleife ("auf" in merkmale.py).
+OBEN_ENDEND = set("oöOÖvwVW")   # enden oben: ein tiefer Schnitt wäre meist ein halber Buchstabe
+HOCH_ERLAUBT = set("rH")
+ECKE_ERLAUBT = set("HAFTfEKR")
 
 
 def arg(name, std):
@@ -175,11 +182,25 @@ def beurteilen(ps, F, maske, M, text, L, erl):
     def eins(s, maske, M, text, L, erl):
         n, gn = jax.value_and_grad(lambda q: nenner(q, maske, M))(s)
         z, gz = jax.value_and_grad(lambda q: zaehler(q, maske, M, text, L, erl))(s)
+        z = zaehler(s, maske, M, text, L, jnp.where(erl < NEG / 2, NEG, 0.0))   # Lesbarkeit ohne Schnitt-Vorlieben
         return n, z, gn, gz
     return (s,) + jax.vmap(eins)(s, maske, M, text, L, erl)
 
 
 # --------------------------------------------------------------------------- Ablauf
+
+def vorliebe(c, typ, h):
+    """Wie gern wird nach Buchstabe c an einem Kandidaten (Typ, Höhe) geschnitten?"""
+    if typ == "hoch":
+        return 0.0 if c in HOCH_ERLAUBT and h < -0.5 else -8.0
+    if typ == "ecke":
+        return -1.0 if c in ECKE_ERLAUBT else -6.0
+    if typ == "tal" and h > 0.4:
+        return -5.0
+    if typ == "tal" and h > -0.1 and c in OBEN_ENDEND:
+        return -1.5
+    return 0.0
+
 
 def eimer_bauen(woerter, merk, index):
     eimer = {}
@@ -200,29 +221,23 @@ def eimer_bauen(woerter, merk, index):
         Ms, Ls = np.zeros(n, np.int32), np.zeros(n, np.int32)
         T = np.zeros((n, Lm), np.int32)
         erl = np.zeros((n, e, Lm), np.float32)
+        erl0 = np.zeros((n, e, Lm), np.float32)   # ohne Handtrennung, nur zur Kontrolle
         for r, i in enumerate(ids):
             f, m, pos, typ, h = merk[i]
             t = woerter[i]["text"]
             M = len(pos)
             F[r, :M], mk[r, :M], Ms[r], Ls[r] = f, m, M, len(t)
             T[r, :len(t)] = [index.get(c, 0) for c in t]
-            # leichte Vorliebe für natürliche Schnitte (Absetzen, Tal)
-            for b in range(1, M - 1):
-                erl[r, b] = {"ecke": -1.0, "hoch": -0.5}.get(typ[b], 0.0)
             for l, c in enumerate(t[:-1]):
-                if c in OBEN_ENDEND:
-                    for b in range(1, M - 1):
-                        if typ[b] != "absetzen" and h[b] > -0.35:
-                            erl[r, b, l] = NEG
-                if c in "oöOÖ":
-                    for b in range(1, M - 1):
-                        if typ[b] == "ecke":
-                            erl[r, b, l] = -2.0
-            g = woerter[i].get("grenzen_fest")   # von Hand getrennt: nur Schnitte nahe der Markierung
-            for l, stellen in enumerate(g or []):
-                abst = np.min([np.abs(pos[1:M - 1] - s) for s in stellen], 0)
-                erl[r, 1:M - 1, l] = np.where(abst <= max(6, abst.min()), 0.0, NEG)
-        erg[e] = dict(ids=np.array(ids), F=F, maske=mk, M=Ms, text=T, L=Ls, erl=erl)
+                for b in range(1, M - 1):
+                    erl[r, b, l] = vorliebe(c, typ[b], h[b])
+            erl0[r] = erl[r]
+            xh_schritte = woerter[i]["xh"] / SCHRITT
+            for l, zone in enumerate(woerter[i].get("grenzen_fest") or []):
+                if zone:   # von Hand getrennt: nur Schnitte an dieser Stelle
+                    abst = np.array([max(zone[0] - VOR * xh_schritte - q, q - zone[1] - NACH * xh_schritte, 0) for q in pos[1:M - 1]])
+                    erl[r, 1:M - 1, l] = np.where(abst <= abst.min(), erl[r, 1:M - 1, l], NEG)
+        erg[e] = dict(ids=np.array(ids), F=F, maske=mk, M=Ms, text=T, L=Ls, erl=erl, erl0=erl0)
     return erg
 
 
@@ -352,13 +367,6 @@ def main():
     runden, falten = arg("--runden", 24), arg("--falten", 4)
     alle = json.load(open(ausr_pfad))["woerter"]
     woerter = [dict(w, nr=i) for i, w in enumerate(alle) if w.get("ausr")]
-    if "--wahrheit" in sys.argv:   # Ergebnis von trennseiten.py lesen
-        wahr = {(v["seite"], tuple(v["ids"])): v for v in json.load(open(arg("--wahrheit", "")))}
-        for w in woerter:
-            v = wahr.get((w["seite"], tuple(w["ids"])))
-            if v and not v.get("verwerfen"):
-                w["grenzen_fest"] = v["grenzen"]
-        woerter = [w for w in woerter if not wahr.get((w["seite"], tuple(w["ids"])), {}).get("verwerfen")]
     n0 = arg("--nur", 0)
     if n0:
         woerter = woerter[:n0]
@@ -378,9 +386,16 @@ def main():
     for w in woerter:
         punkte_abtrennen(w, seiten[w["seite"]])
     del seiten
+    zaehl = Counter(c for w in woerter for c in w["text"])
     if zeichen is None:
-        zaehl = Counter(c for w in woerter for c in w["text"])
         zeichen = ["□"] + sorted(c for c, n in zaehl.items() if n >= 5)
+    elif runden:   # neue Zeichen an die früheren Modelle anhängen
+        neu = sorted(c for c, n in zaehl.items() if n >= 5 and c not in zeichen)
+        zeichen = zeichen + neu
+        for f, ps in start.items():
+            W, b = ps[-1]
+            start[f] = ps[:-1] + [(np.pad(W, ((0, 0), (0, len(neu)))), np.pad(b, (0, len(neu)), constant_values=-3.0))]
+        print("neue Zeichen:", "".join(neu))
     index = {c: i for i, c in enumerate(zeichen)}
     t0 = time.time()
     merk = daten_laden(seiten_pfad, woerter)
@@ -391,7 +406,7 @@ def main():
     for e, d in sorted(eimer.items()):
         print(" Eimer", e, len(d["ids"]))
     grund = np.array([0.0 if w["stift"] >= 1.1 and not w.get("grenzen_fest") else
-                      (3.0 if w.get("grenzen_fest") else 2.0 if w["quelle_text"] == "vorgabe" else 1.0) for w in woerter],
+                      (6.0 if w.get("grenzen_fest") else 2.0 if w["quelle_text"] == "vorgabe" else 1.0) for w in woerter],
                      dtype=np.float32)
     # Falten nach Zeilen, damit Nachbarwörter zusammenbleiben
     falte = np.array([hash((w["seite"], w["zeile"])) % falten for w in woerter])
@@ -404,6 +419,7 @@ def main():
                         start.get(f))
         modelle.append(jax.tree.map(np.asarray, ps))
         treffer = zeich = 0
+        hand, hand_ok = 0, 0
         for e, d in eimer.items():
             t = np.flatnonzero(falte[d["ids"]] == f)
             for i in range(0, len(t), 32):
@@ -416,12 +432,19 @@ def main():
                     g = erzwungen(s[r], mk, M, w["text"], d["erl"][ix[r]], index)
                     if g is None:
                         continue
+                    if any(w.get("grenzen_fest") or []):   # findet das Modell die Handtrennung auch ohne sie zu kennen?
+                        g0 = erzwungen(s[r], mk, M, w["text"], d["erl0"][ix[r]], index)
+                        for l, zone in enumerate(w["grenzen_fest"]):
+                            if zone and g0:
+                                hand += 1
+                                hand_ok += d["erl"][ix[r]][g0[l + 1], l] > NEG / 2
                     sn, mn = noten(gn[r], gz[r], np.array(g), np.asarray(lagen[nr]), w["text"], index)
                     ergebnis[nr] = {"text": w["text"], "lp": float(z[r] - n[r]), "frei": frei, "grenzen": g,
                                     "s": sn, "m": mn}
                     treffer += frei == w["text"]
                     zeich += 1
-        print(f"[{f}] ungesehene Wörter exakt gelesen: {treffer}/{zeich} = {treffer / max(zeich, 1):.3f}", flush=True)
+        print(f"[{f}] ungesehene Wörter exakt gelesen: {treffer}/{zeich} = {treffer / max(zeich, 1):.3f}, "
+              f"Handtrennungen ungesehen getroffen: {hand_ok}/{hand}", flush=True)
     pickle.dump({"zeichen": zeichen, "modelle": modelle, "falten": nur, "ergebnis": ergebnis,
                  "schluessel": [w.get("nr") for w in woerter]}, open(ziel, "wb"))
     print("gespeichert", ziel)

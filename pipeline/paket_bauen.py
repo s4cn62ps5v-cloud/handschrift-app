@@ -36,14 +36,53 @@ S_MITTEL_MIN = 75     # mittlere Buchstabennote eines Wortes
 SELTEN = 25           # Zeichen mit weniger guten Proben: großzügigere Schwellen
 
 
-def neue_grenzen(w, r, seite):
-    """Trennung aus lernen.py in das Segment-Format der Ausrichtung übernehmen."""
+def _bahn(w, r, seite):
     a = w["ausr"]
-    P, _, _, Y, kand = bahn_und_kandidaten(seite, a["haupt"], w["bl"], w["xh"], w["neigung"])
+    P, st, X, Y, kand = bahn_und_kandidaten(seite, a["haupt"], w["bl"], w["xh"], w["neigung"])
     pos = [0] + [k[0] for k in kand] + [len(P)]
     typ = ["start"] + [k[1] for k in kand] + ["ende"]
-    g = r["grenzen"]
-    segmente = [{"z": z, "von": pos[g[i]], "bis": pos[g[i + 1]], "typ_start": typ[g[i]]} for i, z in enumerate(w["text"])]
+    d = np.where(np.isin(np.arange(1, len(P)), st), 0, np.hypot(np.diff(X), np.diff(Y)))
+    return st, Y, [pos[i] for i in r["grenzen"]], [typ[i] for i in r["grenzen"]], np.concatenate([[0], np.cumsum(d)])
+
+
+def feinlage_messen(woerter, urteil, seiten):
+    """Wie weit nach dem Tiefpunkt (Bogenlänge in x-Höhen) sitzen die von Hand gesetzten Trennstriche?
+    Ergebnis: {Buchstabe: Abstand}, None = Mittel über alle."""
+    je = defaultdict(list)
+    for nr, w in enumerate(woerter):
+        r = urteil.get(nr)
+        if not r or not w.get("ausr") or not any(w.get("grenzen_fest") or []):
+            continue
+        w = dict(w, text=r["text"], ausr=dict(w["ausr"]))
+        punkte_abtrennen(w, seiten[w["seite"]])
+        _, _, g, typ, s = _bahn(w, r, seiten[w["seite"]])
+        for l, zone in enumerate(w["grenzen_fest"]):
+            if zone and typ[l + 1] == "tal":
+                je[w["text"][l]].append(float(np.clip(s[min(zone[0], len(s) - 1)] - s[g[l + 1]], 0, 0.7)))
+    alle = [x for v in je.values() for x in v]
+    if len(alle) < 20:
+        return {None: 0.0}
+    mitte = float(np.median(alle))
+    erg = {c: (float(np.median(v)) * len(v) + mitte * 5) / (len(v) + 5) for c, v in je.items()}
+    erg[None] = mitte
+    return erg
+
+
+def neue_grenzen(w, r, seite, fein):
+    """Trennung aus lernen.py in das Segment-Format der Ausrichtung übernehmen. Schnitte an Tiefpunkten
+    rücken ein kleines Stück auf den Verbindungsstrich, so wie auf den Trennseiten von Hand markiert."""
+    a = w["ausr"]
+    st, Y, g, typ, s = _bahn(w, r, seite)
+    n = len(s)
+    for l in range(1, len(g) - 1):
+        if typ[l] == "tal":
+            ende = int(st[np.searchsorted(st, g[l], side="right")]) - 1
+            ende = min(ende, g[l + 1] - 1)
+            y = Y[g[l]:ende + 1]
+            hoch = g[l] + (int(np.argmax(np.diff(y) > 0.005)) if (np.diff(y) > 0.005).any() else len(y) - 1)
+            ziel = s[g[l]] + min(fein.get(w["text"][l - 1], fein[None]), 0.45 * (s[min(hoch, n - 1)] - s[g[l]]))
+            g[l] = int(min(np.searchsorted(s[g[l]:ende + 1], ziel) + g[l], ende))
+    segmente = [{"z": z, "von": g[i], "bis": g[i + 1], "typ_start": typ[i]} for i, z in enumerate(w["text"])]
     noten = [int(round(100 * p)) for p in r["s"]]
     sicher = [int(round(100 * p)) for p in r["m"]]
     return dict(w, ausr=dict(a, segmente=segmente)), noten, sicher
@@ -113,7 +152,7 @@ def wort_exportieren(w, seite, noten, sicher):
         q = np.round(np.stack([(pts[:, 0] - x0) / xh, (pts[:, 1] - bl) / xh], 1) * SKALA).astype(int)
         neu_teile.append(q.flatten().tolist())
     g_idx = [abbildung[g] for g in grenzen]
-    typ_code = "".join({"absetzen": "a", "tal": "t", "hoch": "h", "ecke": "c"}[t] for t in typen)
+    typ_code = "".join({"absetzen": "a", "tal": "t", "auf": "t", "hoch": "h", "ecke": "c"}[t] for t in typen)
     # nachträgliche Striche: Buchstaben zuordnen (nach x-Mitte)
     seg_x = []
     for s in a["segmente"]:
@@ -411,6 +450,9 @@ def main():
     for m in modelle:
         d = pickle.load(open(m, "rb"))
         urteil.update({nr: r for nr, r in zip(d["schluessel"], d["ergebnis"]) if r})
+    fein = feinlage_messen(woerter, urteil, seiten)
+    print("Feinlage der Schnitte (x-Höhen nach dem Tiefpunkt):",
+          " ".join(f"{c or 'alle'}:{v:.2f}" for c, v in sorted(fein.items(), key=lambda x: str(x[0]))), file=sys.stderr)
     # wie oft kommt jedes Zeichen sauber vor?
     haeufig = Counter(c for nr, r in urteil.items() for c, p in zip(r["text"], r["s"]) if p > 0.8)
     paket_woerter, grund, reserve = [], Counter(), []
@@ -431,7 +473,7 @@ def main():
             w2 = dict(w, ausr=dict(w["ausr"], segmente=[{"z": t, "von": 0, "bis": n, "typ_start": "start"}]))
             noten, sicher = [50], []
         else:
-            w2, noten, sicher = neue_grenzen(w, r, seiten[w["seite"]])
+            w2, noten, sicher = neue_grenzen(w, r, seiten[w["seite"]], fein)
             selten = any(haeufig[c] < SELTEN for c in t)
             lp, sm = r["lp"] / len(t), float(np.mean(noten))
             if not einzel and (lp < LP_MIN * (2 if selten else 1) or (sm < S_MITTEL_MIN and not selten)):
@@ -441,6 +483,9 @@ def main():
             if einzel and t.isalnum() and lp < -2.5:
                 grund["Einzelzeichen unklar"] += 1
                 continue
+        if any(not (c.isalpha() or c in "0123456789" or c in SYMBOLE or c in SATZZEICHEN) for c in t):
+            grund["unbekanntes Zeichen"] += 1   # Texterkennung hat eine Zeichnung gelesen
+            continue
         ex = wort_exportieren(w2, seiten[w["seite"]], noten, sicher)
         if t.isdigit() and len(t) > 1 and groesste_luecke(ex) > 0.95:
             grund["Zahl mit Lücke"] += 1   # mehrere Zahlen als eine gelesen
