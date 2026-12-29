@@ -21,9 +21,12 @@ Trennungen von Hand verbessern (optional):
 python3 pipeline/trennseiten.py erstellen daten/seiten.json daten/ausrichtung.json daten/lernen.pkl Trennseiten.pdf trennseiten.json
 # in GoodNotes rot korrigieren, als PDF exportieren, dann:
 python3 pipeline/trennseiten.py lesen Trennseiten_ausgefuellt.pdf trennseiten.json trennungen.json
-python3 pipeline/lernen.py daten/seiten.json daten/ausrichtung.json daten/lernen.pkl --wahrheit trennungen.json
+python3 pipeline/trennseiten.py anwenden trennungen.json daten/ausrichtung.json [anmerkungen.json]
+python3 pipeline/lernen.py daten/seiten.json daten/ausrichtung.json daten/lernen2.pkl --start daten/lernen.pkl --runden 12
 ```
 
-Zusätzliche Abschreibseiten: `werkzeuge/probeseiten_erstellen.py VORLAGE.pdf ZIEL.pdf werkzeuge/wortseiten.txt`
+Zusätzliche Abschreibseiten: `werkzeuge/probeseiten_erstellen.py VORLAGE.pdf ZIEL.pdf werkzeuge/wortseiten.txt`,
+ausgefüllt aufnehmen mit `pipeline/wortseiten_zuordnen.py daten/seiten.json daten/ausrichtung.json Wortseiten_ausgefuellt.pdf`
+(nach `trennseiten.py anwenden`, vor `lernen.py`)
 
 Details und Entscheidungen: `PLAN.md`.

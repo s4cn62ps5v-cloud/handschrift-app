@@ -60,7 +60,14 @@ Ausgabe: PDF (Vorlage + Schrift als Vektor, als neue Seite importierbar) und PNG
    nachträglichen Strichen (i-Punkte usw.), Unterstrichen und Layout-Statistiken.
    Satzzeichen/Pfeile werden auf Vollständigkeit geprüft.
 6. `trennseiten.py` (optional): PDF mit eigenen Wörtern, bei denen die Trennung unsicher ist. Rote
-   Striche aus GoodNotes werden zurückgelesen und als feste Grenzen ins Training übernommen.
+   Striche aus GoodNotes werden zurückgelesen und als feste Grenzen ins Training übernommen. Auch
+   teilweise markierte Wörter zählen; zwei dicht folgende Striche umschließen einen Übergang.
+   Aus 362 markierten Grenzen gelernte Trennregeln (`vorliebe` in `lernen.py`): Schnitt am Tiefpunkt
+   NACH dem letzten Abstrich eines Buchstabens (vorher oft schon am Hochpunkt davor: u, w und o
+   verloren ihr Ende), beim g/j/y erst nach der Schleife, beim r oben am Häkchen. Der genaue Schnitt
+   rückt je Buchstabe ein Stück auf den Verbindungsstrich (`feinlage_messen` in `paket_bauen.py`).
+7. `wortseiten_zuordnen.py` (optional): ausgefüllte Wortseiten aufnehmen. Die Stiftdicke spielt keine
+   Rolle, weil nur die Mittellinien zählen und alles auf die x-Höhe normiert wird.
 - Erkenntnisse: die meisten Wörter sind komplett verbunden geschrieben; das „t“ hat keinen
   Querstrich (hohe Schlaufe); nach Überschriften bleibt meist eine Zeile frei; Grundlinie im Mittel
   ca. 0,2 x-Höhen über der Linie; x-Höhe im Mittel 5,4 pt (je nach Heft 5,2–5,8 pt).
