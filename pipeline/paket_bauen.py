@@ -215,6 +215,27 @@ def _komponenten(wort):
     return [t for t in teile if len(t)]
 
 
+def fremdes_entfernen(wort):
+    """Punkte und Kommas, die nicht zum Wort gehören (die Texterkennung hat sie nicht gelesen): kleine Striche
+    an der Grundlinie, nachträglich gesetzt oder ganz am Ende. Ändert das exportierte Wort."""
+    if not wort["t"].isalnum():
+        return
+    def bleibt(d):
+        q = np.array(d[1], dtype=float).reshape(-1, 2) / SKALA
+        b, h = np.ptp(q, axis=0)
+        flach = b >= 0.5 and h < 0.35 * b                 # Querstrich (f, E ...)
+        return (q[:, 1].min() + q[:, 1].max()) / 2 < -0.35 or max(b, h) > 0.7 or flach or wort["t"][d[0]] in "QkKRxX"
+    wort["d"] = [d for d in wort["d"] if bleibt(d)]
+    while len(wort["p"]) > 1:
+        q = np.array(wort["p"][-1], dtype=float).reshape(-1, 2) / SKALA
+        rest = np.concatenate([np.array(x, dtype=float).reshape(-1, 2) for x in wort["p"][:-1]]) / SKALA
+        b, h = np.ptp(q, axis=0)
+        punkt = b < 0.55 and h < 0.9 and (q[:, 1].min() + q[:, 1].max()) / 2 > -0.4 and q[:, 1].max() > -0.1
+        if not punkt or q[:, 0].min() < rest[:, 0].max() - 0.25 or (wort["g"] and wort["g"][-1] >= len(rest) - 3):
+            break
+        wort["p"].pop()
+
+
 def groesste_luecke(wort):
     """Größte waagerechte Lücke zwischen den Strichen eines exportierten Wortes (x-Höhen)."""
     b = sorted((k[:, 0].min(), k[:, 0].max()) for k in _komponenten(wort))
@@ -245,16 +266,33 @@ def zeichen_plausibel(wort):
         return unten[2] - oben[2] > 0.25 and -1.0 < unten[2] < 0.4 and oben[0] < 0.45 and oben[2] > -2.2
     if t == "-":
         return h < 0.4 and 0.3 < b < 2.2 and -1.6 < alle[:, 1].mean() < 0.2
+    oben, unten = alle[:, 1].min(), alle[:, 1].max()
+    mitte = (oben + unten) / 2
+    if (t in SYMBOLE or t == "/") and not (-1.5 < mitte < 0.15 and unten < 0.9):
+        return False       # sitzt nicht auf seiner Zeile (falsche Grundlinie oder falsch gelesen)
     if t == "=":
-        flach = [e for e in ext if e[1] < 0.35 and e[0] > 0.25]
-        return len(k) == 2 and len(flach) == 2 and abs(flach[0][2] - flach[1][2]) > 0.12
+        flach = [e for e in ext if e[1] < 0.35 and e[0] > 0.4]
+        return len(k) == 2 and len(flach) == 2 and abs(flach[0][2] - flach[1][2]) > 0.12 \
+            and min(e[0] for e in flach) > 0.55 * max(e[0] for e in flach)
     if t == "→":
-        schaft = any(e[0] > 0.55 and e[1] < 0.4 for e in ext)
-        return b > 0.9 and h > 0.35 and schaft and len(k) >= 2
+        schaft = sum(e[0] > 0.55 and e[1] < 0.4 for e in ext)
+        return 0.9 < b < 4 and 0.35 < h < 2.2 and schaft == 1 and len(k) == 2
     if t == "⇒":
-        return b > 0.9 and h > 0.5 and len(k) >= 2
+        return b > 0.9 and 0.5 < h < 2.2 and len(k) >= 2
     if t == "↳":
         return h > 0.5 and b > 0.7 and len(k) >= 2
+    if t == "+":
+        return len(k) == 2 and 0.6 < h < 2.5 and b > 0.5
+    if t in "&%€":
+        return h > 0.9 and b > 0.5 and -0.3 < unten < 0.45 and (t != "%" or len(k) >= 2)
+    if t == "/":
+        return h > 0.9
+    if t in "<>":
+        return 0.4 < h < 1.8 and b > 0.4
+    if t in "↑↓":
+        return False       # in den Notizen bisher nur Fehllesungen
+    if t in "#~*":
+        return b > 0.6 and (t == "~" or len(k) >= 3) and (t != "~" or h < 0.6 and len(k) == 1)
     if t in "!?":
         return h > 0.6 and len(k) >= 2
     if t in "()":
@@ -486,7 +524,12 @@ def main():
         if any(not (c.isalpha() or c in "0123456789" or c in SYMBOLE or c in SATZZEICHEN) for c in t):
             grund["unbekanntes Zeichen"] += 1   # Texterkennung hat eine Zeichnung gelesen
             continue
+        if einzel and not t.isalnum() and w["quelle_text"] == "vorgabe":
+            noten = [max(n, 90) for n in noten]   # steht sicher da, auch wenn das Modell das Zeichen kaum kennt
+        elif all(c in SYMBOLE for c in t):
+            noten = [max(n, 50) for n in noten]
         ex = wort_exportieren(w2, seiten[w["seite"]], noten, sicher)
+        fremdes_entfernen(ex)
         if t.isdigit() and len(t) > 1 and groesste_luecke(ex) > 0.95:
             grund["Zahl mit Lücke"] += 1   # mehrere Zahlen als eine gelesen
             continue
