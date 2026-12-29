@@ -27,12 +27,12 @@ import numpy as np
 sys.path.insert(0, __file__.rsplit("/", 1)[0])
 from ausrichten import SATZZEICHEN, SYMBOLE  # noqa: E402
 from gemeinsam import neu_abtasten  # noqa: E402
-from merkmale import SCHRITT, bahn_und_kandidaten  # noqa: E402
+from merkmale import SCHRITT, bahn_und_kandidaten, punkte_abtrennen  # noqa: E402
 
 SKALA = 1000          # Ganzzahl-Einheiten pro x-Höhe
 TOLERANZ = 0.03       # pt, Vereinfachung der Linien
-LP_MIN = -1.6         # log-Wahrscheinlichkeit je Buchstabe, darunter ist das Wort nicht sauber lesbar
-S_MITTEL_MIN = 60     # mittlere Buchstabennote eines Wortes
+LP_MIN = -0.7         # log-Wahrscheinlichkeit je Buchstabe, darunter ist das Wort nicht sauber lesbar
+S_MITTEL_MIN = 75     # mittlere Buchstabennote eines Wortes
 SELTEN = 25           # Zeichen mit weniger guten Proben: großzügigere Schwellen
 
 
@@ -44,9 +44,8 @@ def neue_grenzen(w, r, seite):
     typ = ["start"] + [k[1] for k in kand] + ["ende"]
     g = r["grenzen"]
     segmente = [{"z": z, "von": pos[g[i]], "bis": pos[g[i + 1]], "typ_start": typ[g[i]]} for i, z in enumerate(w["text"])]
-    noten = [int(round(100 * p)) for p in r["p_frei"]]
-    pt = r["p_text"]
-    sicher = [int(round(100 * max(pt[i], pt[i + 1]))) for i in range(len(pt) - 1)]
+    noten = [int(round(100 * p)) for p in r["s"]]
+    sicher = [int(round(100 * p)) for p in r["m"]]
     return dict(w, ausr=dict(a, segmente=segmente)), noten, sicher
 
 
@@ -127,22 +126,21 @@ def wort_exportieren(w, seite, noten, sicher):
         bw = pts[:, 0].max() - pts[:, 0].min()
         bh = pts[:, 1].max() - pts[:, 1].min()
         laenge = float(np.sum(np.hypot(*np.diff(pts, axis=0).T))) if len(pts) > 1 else 0.0
-        # Art des nachträglichen Strichs: Punkt (i, j, Umlaut) oder Querstrich (t, f, A, H ...)
-        if laenge < 0.5 * xh and max(bw, bh) < 0.45 * xh:
-            passend, nur_passend = "ijäöüÄÖÜ:;!?", True   # Punkte gehören nur zu diesen Zeichen
-        elif bw > 0.35 * xh and bh < 0.6 * bw:
-            passend, nur_passend = "tfTFEHAZJGß47", False
-        else:
-            passend, nur_passend = "xkKXYMNVW", False
+        cy = ((pts[:, 1].min() + pts[:, 1].max()) / 2 - bl) / xh
         zeichen_seg = [s["z"] for s in a["segmente"]]
-        kandidaten = [j for j, z in enumerate(zeichen_seg) if z in passend]
-        if nur_passend and kandidaten:
-            # i-Punkte sitzen oft etwas rechts versetzt (über dem nächsten Buchstaben)
-            def abstand(j):
-                s0, s1 = seg_x[j]
-                return 0 if s0 - 0.25 * xh <= cx <= s1 + 0.7 * xh else min(abs(cx - s0), abs(cx - s1))
-            best = min(kandidaten, key=abstand)
+        punktbuchstaben = [j for j, z in enumerate(zeichen_seg) if z in "ijäöüÄÖÜ:;!?"]
+
+        def abstand(j):   # i-Punkte sitzen oft etwas rechts versetzt (über dem nächsten Buchstaben)
+            s0, s1 = seg_x[j]
+            return 0 if s0 - 0.25 * xh <= cx <= s1 + 0.7 * xh else min(abs(cx - s0), abs(cx - s1))
+        naechster = min(punktbuchstaben, key=lambda j: (abstand(j), abs(cx - seg_x[j][1])), default=None)
+        # Art des nachträglichen Strichs: Punkt (i, j, Umlaut; auch als kleiner Haken) oder Querstrich (t, f, A, H ...)
+        punkt = laenge < 0.5 * xh and max(bw, bh) < 0.45 * xh
+        haken = laenge < 1.6 * xh and max(bw, bh) < 1.1 * xh and cy < -1.0
+        if naechster is not None and (punkt or (haken and abstand(naechster) < 0.6 * xh)):
+            best = naechster
         else:
+            passend = "tfTFEHAZJGß47" if bw > 0.35 * xh and bh < 0.6 * bw else "xkKXYMNVW"
             best, bd = 0, math.inf
             for j, (s0, s1) in enumerate(seg_x):
                 dd = 0 if s0 <= cx <= s1 else min(abs(cx - s0), abs(cx - s1))
@@ -176,6 +174,15 @@ def _komponenten(wort):
     teile = [np.array(t, dtype=float).reshape(-1, 2) / SKALA for t in wort["p"]]
     teile += [np.array(d[1], dtype=float).reshape(-1, 2) / SKALA for d in wort["d"]]
     return [t for t in teile if len(t)]
+
+
+def groesste_luecke(wort):
+    """Größte waagerechte Lücke zwischen den Strichen eines exportierten Wortes (x-Höhen)."""
+    b = sorted((k[:, 0].min(), k[:, 0].max()) for k in _komponenten(wort))
+    ende, luecke = b[0][1], 0.0
+    for x0, x1 in b[1:]:
+        luecke, ende = max(luecke, x0 - ende), max(ende, x1)
+    return luecke
 
 
 def zeichen_plausibel(wort):
@@ -405,14 +412,17 @@ def main():
         d = pickle.load(open(m, "rb"))
         urteil.update({nr: r for nr, r in zip(d["schluessel"], d["ergebnis"]) if r})
     # wie oft kommt jedes Zeichen sauber vor?
-    haeufig = Counter(c for nr, r in urteil.items() for c, p in zip(woerter[nr]["text"], r["p_frei"]) if p > 0.8)
-    paket_woerter, grund = [], Counter()
+    haeufig = Counter(c for nr, r in urteil.items() for c, p in zip(r["text"], r["s"]) if p > 0.8)
+    paket_woerter, grund, reserve = [], Counter(), []
     for nr, w in enumerate(woerter):
         if not w.get("ausr"):
             continue
-        t = w["text"]
-        einzel = len(t) == 1 or all(c in SYMBOLE or c in SATZZEICHEN for c in t)
         r = urteil.get(nr)
+        if r:
+            w = dict(w, text=r["text"])   # ggf. berichtigte Beschriftung
+        t = w["text"]
+        punkte_abtrennen(w, seiten[w["seite"]])
+        einzel = len(t) == 1 or all(c in SYMBOLE or c in SATZZEICHEN for c in t)
         if r is None:
             if len(t) > 1 or not einzel:
                 grund["nicht beurteilt"] += 1
@@ -426,15 +436,31 @@ def main():
             lp, sm = r["lp"] / len(t), float(np.mean(noten))
             if not einzel and (lp < LP_MIN * (2 if selten else 1) or (sm < S_MITTEL_MIN and not selten)):
                 grund["nicht sauber lesbar"] += 1
+                reserve.append((w["quelle_text"] == "vorgabe", lp, nr, w2, noten, sicher))
                 continue
             if einzel and t.isalnum() and lp < -2.5:
                 grund["Einzelzeichen unklar"] += 1
                 continue
         ex = wort_exportieren(w2, seiten[w["seite"]], noten, sicher)
+        if t.isdigit() and len(t) > 1 and groesste_luecke(ex) > 0.95:
+            grund["Zahl mit Lücke"] += 1   # mehrere Zahlen als eine gelesen
+            continue
+        mit_punkt = {d[0] for d in ex["d"]}
+        if any(z in "ijäöüÄÖÜ" and i not in mit_punkt for i, z in enumerate(t)):
+            grund["Punkt fehlt"] += 1
+            continue
         if einzel and not zeichen_plausibel(ex):
             grund["Zeichen unplausibel"] += 1
             continue
         paket_woerter.append(ex)
+    # Kein Zeichen darf ganz verloren gehen: fehlende aus den besten aussortierten Wörtern ergänzen
+    vorhanden = {c for w in paket_woerter for c in w["t"]}
+    reserve.sort(key=lambda x: x[:3], reverse=True)
+    for z in sorted({c for x in reserve for c in x[3]["text"]} - vorhanden):
+        beste = [x for x in reserve if z in x[3]["text"]][:3]
+        for _, _, _, w2, noten, sicher in beste:
+            paket_woerter.append(wort_exportieren(w2, seiten[w2["seite"]], noten, sicher))
+        print("ergänzt für", z, [x[3]["text"] for x in beste], file=sys.stderr)
     st = statistiken(woerter, seiten)
     ul = unterstriche_sammeln(woerter, seiten)
     paket = {

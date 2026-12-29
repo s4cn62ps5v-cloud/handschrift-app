@@ -23,6 +23,7 @@ const S_INNEN_MIN = 50;    // übrige Buchstaben eines Teilstücks
 const S_GANZ_MIN = 15;     // ganze Wörter (die Trennung spielt dort keine Rolle)
 const MIN_PROBEN = 4;      // gibt es weniger saubere Proben eines Zeichens, helfen die besten übrigen aus
 const RICHTUNG_LAENGE = 0.3; // Bogenlänge (x-Höhen) für die Schreibrichtung an einer Grenze
+const OBEN_KOSTEN = 1.5;   // Naht nach oben endenden Buchstaben mit unpassendem Folgestück
 const NAHT_RADIUS = 0.16;  // so viel wird an einer Naht weich neu gezogen (x-Höhen)
 
 const RUND = new Set([..."acdgoqäö"]);
@@ -49,7 +50,11 @@ function klasseEingang(z) {
 
 function kontextKosten(quelle, ziel, klasse) {
   if (quelle === ziel) return 0;
-  if (klasse(quelle) === klasse(ziel)) return 0.2;
+  const a = klasse(quelle);
+  const b = klasse(ziel);
+  if (a === b) return 0.2;
+  // o, v, w, b enden oben: Folgebuchstaben aus anderem Zusammenhang setzen unten an ("o" sähe aus wie "a")
+  if (a === "oben" || b === "oben") return OBEN_KOSTEN;
   return 0.5;
 }
 
@@ -364,12 +369,26 @@ export class Schrift {
     let letzter = null; // letzter Punkt [x, y]
     let maxXbisher = -Infinity;
     let vorTyp = null;
+    let vorZeichen = "";
+    let zahlHoehe = null;
     for (const s of stuecke) {
       const w = this.woerter[s.wi];
       const st = this.stueck(w, s.a, s.b);
       // entschrägen
       const h = st.haupt.map((p) => entschraegen(p, w.nb));
       const d = st.nach.map((p) => entschraegen(p, w.nb));
+      // Ziffern einer Zahl auf gleiche Höhe und Grundlinie bringen
+      if (h.length && w.z.slice(s.a, s.b).every((c) => /[0-9]/.test(c))) {
+        const [o, u] = hoehenBereich(h);
+        if (zahlHoehe === null) zahlHoehe = Math.min(2.1, Math.max(1.5, u - o));
+        const f = Math.min(1.8, Math.max(0.55, zahlHoehe / Math.max(0.2, u - o)));
+        for (const p of [...h, ...d]) {
+          for (let i = 0; i < p.length; i += 2) {
+            p[i] *= f;
+            p[i + 1] = (p[i + 1] - u) * f + 0.05;
+          }
+        }
+      }
       if (!h.length) continue;
       const mnx = minX(h, 0);
       const mxx = maxX(h, 0);
@@ -384,7 +403,9 @@ export class Schrift {
         verbinden = Math.abs(dy) < 0.55 && mnx + dx > maxXbisher - 1.2;
       }
       if (letzter !== null && !verbinden) {
-        const luecke = Math.max(0.08, rng.quantil(this.absetzLuecke, 0.8, 0.1));
+        let luecke = Math.max(0.08, rng.quantil(this.absetzLuecke, 0.8, 0.1));
+        // Ziffern einer Zahl gehören dicht zusammen
+        if (/[0-9]/.test(vorZeichen) && /[0-9]/.test(w.z[s.a])) luecke = Math.min(luecke, 0.35);
         dx = maxXbisher + luecke - mnx;
         dy = 0;
       }
@@ -401,6 +422,7 @@ export class Schrift {
       letzter = [l[l.length - 2], l[l.length - 1]];
       maxXbisher = Math.max(maxXbisher, mxx + dx);
       vorTyp = st.endTyp;
+      vorZeichen = w.z[s.b - 1];
     }
     // Zielneigung anwenden und auf x = 0 schieben
     const alle = [...haupt, ...nach].map((p) => schraegen(p, neigung));
@@ -518,6 +540,18 @@ function angleichen(p, dy, laenge) {
     if (g <= 0) break;
     p[i + 1] += dy * g;
   }
+}
+
+function hoehenBereich(linien) {
+  let o = Infinity;
+  let u = -Infinity;
+  for (const p of linien) {
+    for (let i = 1; i < p.length; i += 2) {
+      if (p[i] < o) o = p[i];
+      if (p[i] > u) u = p[i];
+    }
+  }
+  return [o, u];
 }
 
 function minX(linien, nb) {

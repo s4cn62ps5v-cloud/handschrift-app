@@ -141,3 +141,19 @@ def wort_merkmale(starts, X, Y, kand, oben):
             maske[b, k] = True
     hoehe = np.array([Y[min(p, len(Y) - 1)] for p in pos], dtype=np.float32)
     return F, maske, pos, typ, hoehe
+
+
+def punkte_abtrennen(w, seite):
+    """i- und Umlautpunkte, die als Hauptstrich zählen (rechts versetzt, zwischen zwei Buchstaben
+    geschrieben), zu den nachträglichen Strichen verschieben. Ändert w["ausr"]."""
+    a = w["ausr"]
+    if not any(c in "ijäöüÄÖÜ" for c in w["text"]):
+        return
+    haupt, nach = [], list(a["nach"])
+    for i in a["haupt"]:
+        p = np.array([q for t in seite["striche"][i]["teile"] for q in t], dtype=float)
+        b, h = np.ptp(p[:, 0]) / w["xh"], np.ptp(p[:, 1]) / w["xh"]
+        laenge = np.hypot(*np.diff(p, axis=0).T).sum() / w["xh"] if len(p) > 1 else 0.0
+        oben = (p[:, 1].max() - w["bl"]) / w["xh"] < -0.8
+        (nach if haupt and oben and b < 0.8 and h < 0.7 and laenge < 1.4 else haupt).append(i)
+    a["haupt"], a["nach"] = haupt, sorted(nach)

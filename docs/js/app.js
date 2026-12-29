@@ -40,12 +40,17 @@ async function speicherSchreiben(schluessel, wert) {
   });
 }
 
-const STANDARD = { vorlage: "liniert", schnell: 50, groesse: 100, dpi: 600, pngLinien: false };
+const STANDARD = { vorlage: "liniert", schnell: 35, groesse: 100, dpi: 600, pngLinien: false };
 let einstellungen = { ...STANDARD };
 try {
   einstellungen = { ...STANDARD, ...JSON.parse(localStorage.getItem("einstellungen") || "{}") };
 } catch {
   /* ungültige Einstellungen ignorieren */
+}
+if (einstellungen.stand !== 2) {
+  // Voreinstellung wurde ordentlicher; nur ändern, wenn der Regler noch auf der alten Voreinstellung steht
+  if (einstellungen.schnell === 50) einstellungen.schnell = 35;
+  einstellungen.stand = 2;
 }
 const merken = () => localStorage.setItem("einstellungen", JSON.stringify(einstellungen));
 

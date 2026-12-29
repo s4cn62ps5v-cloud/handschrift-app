@@ -114,7 +114,7 @@ export function setzen(schrift, bloecke, opt = {}) {
   const vorlageName = opt.vorlage || "liniert";
   const V = VORLAGEN[vorlageName];
   const rng = zufall(opt.startwert ?? 1);
-  const schnell = opt.schnell ?? 0.5;
+  const schnell = opt.schnell ?? 0.35;
   const f = 0.3 + 1.4 * schnell;                       // Streuungsfaktor (1 = wie in deinen Daten)
   const st = schrift.stat;
   const sl = st.liniert_schmal;
@@ -181,7 +181,7 @@ export function setzen(schrift, bloecke, opt = {}) {
 
   function wortBauen(token, ueberschrift) {
     const neigung = (zeile?.neigung ?? neigBasis) + rng.normal(0, 0.05 * f);
-    const w = schrift.wort(token.text, rng, { neigung, sorgfalt: 1.4 - schnell });
+    const w = schrift.wort(token.text, rng, { neigung, sorgfalt: 1.7 - 1.2 * schnell });
     for (const z of w.fehlend) fehlend.add(z);
     const faktor = (ueberschrift ? st.ueberschrift_xh_faktor || 1.14 : 1) * Math.exp(rng.normal(0, 0.06 * f));
     return { ...w, faktor };

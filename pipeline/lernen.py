@@ -8,6 +8,8 @@ schlechte Noten. Die Lage der Grenzen lernt das Modell dabei selbst.
 Kreuzweise Auswertung: jedes Wort wird von einem Modell beurteilt, das es nie gesehen hat.
 
 Aufruf: python3 lernen.py seiten.json ausrichtung.json ERGEBNIS.pkl [--runden 24] [--falten 4]
+                           [--start vorher1.pkl,vorher2.pkl]  (mit früheren Modellen weitermachen und
+                            deren Urteil nutzen, um Lesefehler der Texterkennung zu berichtigen)
                            [--wahrheit trennungen.json] [--falte 0,1]  (Teilläufe parallel)
 """
 import json
@@ -15,6 +17,7 @@ import pickle
 import sys
 import time
 from collections import Counter
+from functools import partial
 from multiprocessing import get_context
 
 import jax
@@ -24,12 +27,13 @@ import optax
 
 sys.path.insert(0, __file__.rsplit("/", 1)[0])
 from merkmale import (D_MERKMAL, K_SPANNE, N_FORM, N_KONTEXT, bahn_und_kandidaten,  # noqa: E402
-                      punkte_oben, wort_merkmale)
+                      punkte_abtrennen, punkte_oben, wort_merkmale)
 
 EIMER = [12, 18, 26, 38, 56, 84]
 L_MAX = {12: 8, 18: 11, 26: 14, 38: 18, 56: 24, 84: 30}
 BREIT = 224
 NEG = -1e6
+SCHARF = 0.15
 OBEN_ENDEND = set("oöOÖvwVW")   # diese Buchstaben enden oben: danach kein tiefer Schnitt
 
 
@@ -135,15 +139,17 @@ def nenner(s, maske, M):
     return al[M - 2]
 
 
-def zaehler(s, maske, M, text, L, erlaubt):
-    """log-Summe aller Zerlegungen mit dem vorgegebenen Text. erlaubt [Mmax, Lmax]: Grenze b nach Buchstabe l"""
+def zaehler(s, maske, M, text, L, erlaubt, T=1.0):
+    """log-Summe aller Zerlegungen mit dem vorgegebenen Text. erlaubt [Mmax, Lmax]: Grenze b nach Buchstabe l.
+    T < 1 nähert sich dem Maximum: Das Training belohnt dann EINE eindeutige Zerlegung statt der Summe
+    vieler ähnlicher, die Grenzen liegen dadurch bei gleichen Buchstaben immer an derselben Stelle."""
     Lm = text.shape[0]
     e = jnp.where(maske[..., None], s[:, :, text], NEG)   # [M,K,L]
 
     def schritt(puffer, x):
         eb, erl = x
         vor = puffer[:, :Lm]
-        a = jax.nn.logsumexp(vor + eb, 0) + erl
+        a = T * jax.nn.logsumexp((vor + eb) / T, 0) + erl
         neu = jnp.concatenate([jnp.array([NEG]), a])
         return jnp.concatenate([neu[None], puffer[:-1]]), neu
     start = jnp.full((K_SPANNE, Lm + 1), NEG).at[0, 0].set(0.0)
@@ -154,7 +160,7 @@ def zaehler(s, maske, M, text, L, erlaubt):
 def verlust(ps, F, maske, M, text, L, erl, gew, key):
     s = punkte(ps, F, key)
     n = jax.vmap(nenner)(s, maske, M)
-    z = jax.vmap(zaehler)(s, maske, M, text, L, erl)
+    z = jax.vmap(partial(zaehler, T=SCHARF))(s, maske, M, text, L, erl)
     v = (n - z) / jnp.maximum(L, 1)
     v = jnp.where(z < NEG / 2, 0.0, v)
     # falsch gelesene Wörter: großer Verlust wird gedämpft
@@ -200,6 +206,9 @@ def eimer_bauen(woerter, merk, index):
             M = len(pos)
             F[r, :M], mk[r, :M], Ms[r], Ls[r] = f, m, M, len(t)
             T[r, :len(t)] = [index.get(c, 0) for c in t]
+            # leichte Vorliebe für natürliche Schnitte (Absetzen, Tal)
+            for b in range(1, M - 1):
+                erl[r, b] = {"ecke": -1.0, "hoch": -0.5}.get(typ[b], 0.0)
             for l, c in enumerate(t[:-1]):
                 if c in OBEN_ENDEND:
                     for b in range(1, M - 1):
@@ -217,14 +226,41 @@ def eimer_bauen(woerter, merk, index):
     return erg
 
 
-def trainieren(eimer, gewicht, C, runden, seed, log=""):
+def berichtigen(woerter, urteil, log=True):
+    """Falsch gelesene Wörter (z. B. „Rosen“ statt „Regen“) neu beschriften: Das Modell, das dieses
+    Wort nie gesehen hat, liest eindeutig etwas anderes, und das ist ein echtes Wort."""
+    from wordfreq import zipf_frequency
+    eigene = Counter(w["text"] for w in woerter)
+    n, bsp = 0, []
+    for w in woerter:
+        r = urteil.get(w["nr"])
+        if not r or w["quelle_text"] == "vorgabe" or w.get("grenzen_fest"):
+            continue
+        alt, neu = w["text"], r["frei"]
+        if neu == alt or r["lp"] > -4 or len(neu) < 2 or not neu.isalpha():
+            continue
+        h = max(zipf_frequency(neu, "de"), zipf_frequency(neu, "en"))
+        gemischt = not (neu[1:].islower() or neu.isupper())
+        if not gemischt and (h >= (3.0 if len(neu) > 3 else 5.0) or (eigene[neu] >= 2 and len(neu) > 3)):
+            w["text"] = neu
+            n += 1
+            bsp.append(f"{alt}→{neu}")
+    if log:
+        print(f"{n} Wörter neu beschriftet:", ", ".join(bsp[:80]), flush=True)
+
+
+def trainieren(eimer, gewicht, C, runden, seed, log="", ps=None):
     key = jax.random.PRNGKey(seed)
-    ps = netz_init(key, C)
+    lr = 2.5e-3 if ps is None else 8e-4
+    if ps is None:
+        ps = netz_init(key, C)
+    if not runden:
+        return ps
     bs = {12: 48, 18: 40, 26: 28, 38: 18, 56: 12, 84: 8}
     train = {e: np.flatnonzero(gewicht[d["ids"]] > 0) for e, d in eimer.items()}
     schritte = sum(int(np.ceil(len(t) / bs[e])) for e, t in train.items()) * runden
     opt = optax.chain(optax.clip_by_global_norm(1.0),
-                      optax.adamw(optax.warmup_cosine_decay_schedule(1e-4, 2.5e-3, schritte // 15, schritte, 3e-5),
+                      optax.adamw(optax.warmup_cosine_decay_schedule(1e-4, lr, schritte // 15, schritte, 3e-5),
                                   weight_decay=0.02))
     zustand = opt.init(ps)
 
@@ -299,6 +335,18 @@ def erzwungen(s, maske, M, text, erl, index):
     return g[::-1]
 
 
+def noten(gn, gz, g, pos, text, index, tol=5):
+    """Je Buchstabe: Wahrscheinlichkeit (freie Lesart), dass hier genau dieser Buchstabe steht;
+    je Grenze: Wahrscheinlichkeit ihrer Lage bei bekanntem Text. Beides mit kleiner Toleranz in der Lage."""
+    nah = [np.flatnonzero(np.abs(pos - pos[b]) <= tol) for b in g]
+    s = []
+    for l, z in enumerate(text):
+        c = index.get(z, 0)
+        s.append(sum(float(gn[b, b - 1 - a, c]) for a in nah[l] for b in nah[l + 1] if 0 <= b - 1 - a < K_SPANNE))
+    m = [float(gz[nah[l + 1], :, index.get(text[l], 0)].sum()) for l in range(len(text) - 1)]
+    return [round(min(x, 1.0), 3) for x in s], [round(min(x, 1.0), 3) for x in m]
+
+
 def main():
     seiten_pfad, ausr_pfad, ziel = sys.argv[1:4]
     runden, falten = arg("--runden", 24), arg("--falten", 4)
@@ -314,13 +362,31 @@ def main():
     n0 = arg("--nur", 0)
     if n0:
         woerter = woerter[:n0]
-    zaehl = Counter(c for w in woerter for c in w["text"])
-    zeichen = ["□"] + sorted(c for c, n in zaehl.items() if n >= 5)
+    start, zeichen = {}, None
+    if "--start" in sys.argv:
+        urteil = {}
+        for p in arg("--start", "").split(","):
+            d = pickle.load(open(p, "rb"))
+            zeichen = d["zeichen"]
+            start.update(zip(d["falten"], d["modelle"]))
+            urteil.update({nr: r for nr, r in zip(d["schluessel"], d["ergebnis"]) if r})
+        for w in woerter:   # frühere Berichtigungen übernehmen
+            w["text"] = urteil.get(w["nr"], {}).get("text", w["text"])
+        if runden:
+            berichtigen(woerter, urteil)
+    seiten = json.load(open(seiten_pfad))
+    for w in woerter:
+        punkte_abtrennen(w, seiten[w["seite"]])
+    del seiten
+    if zeichen is None:
+        zaehl = Counter(c for w in woerter for c in w["text"])
+        zeichen = ["□"] + sorted(c for c, n in zaehl.items() if n >= 5)
     index = {c: i for i, c in enumerate(zeichen)}
     t0 = time.time()
     merk = daten_laden(seiten_pfad, woerter)
     print(f"{len(woerter)} Wörter, {len(zeichen)} Zeichen, Merkmale {time.time() - t0:.0f} s", flush=True)
     eimer = eimer_bauen(woerter, merk, index)
+    lagen = [m and m[2] for m in merk]
     del merk
     for e, d in sorted(eimer.items()):
         print(" Eimer", e, len(d["ids"]))
@@ -334,9 +400,10 @@ def main():
     modelle = []
     nur = [int(x) for x in arg("--falte", ",".join(map(str, range(falten)))).split(",")]
     for f in nur:
-        ps = trainieren(eimer, np.where(falte == f, 0, grund).astype(np.float32), len(zeichen), runden, 11 + f, f"[{f}]")
+        ps = trainieren(eimer, np.where(falte == f, 0, grund).astype(np.float32), len(zeichen), runden, 11 + f, f"[{f}]",
+                        start.get(f))
         modelle.append(jax.tree.map(np.asarray, ps))
-        treffer = zeich = fehler = 0
+        treffer = zeich = 0
         for e, d in eimer.items():
             t = np.flatnonzero(falte[d["ids"]] == f)
             for i in range(0, len(t), 32):
@@ -349,16 +416,13 @@ def main():
                     g = erzwungen(s[r], mk, M, w["text"], d["erl"][ix[r]], index)
                     if g is None:
                         continue
-                    seg = [(g[l + 1], g[l + 1] - g[l] - 1, index.get(c, 0)) for l, c in enumerate(w["text"])]
-                    ergebnis[nr] = {
-                        "lp": float(z[r] - n[r]), "frei": frei, "grenzen": g,
-                        "p_frei": [round(float(gn[r][q]), 3) for q in seg],      # sieht das Modell genau diesen Buchstaben hier?
-                        "p_text": [round(float(gz[r][q]), 3) for q in seg],      # Lage der Grenzen, wenn der Text stimmt
-                    }
+                    sn, mn = noten(gn[r], gz[r], np.array(g), np.asarray(lagen[nr]), w["text"], index)
+                    ergebnis[nr] = {"text": w["text"], "lp": float(z[r] - n[r]), "frei": frei, "grenzen": g,
+                                    "s": sn, "m": mn}
                     treffer += frei == w["text"]
                     zeich += 1
         print(f"[{f}] ungesehene Wörter exakt gelesen: {treffer}/{zeich} = {treffer / max(zeich, 1):.3f}", flush=True)
-    pickle.dump({"zeichen": zeichen, "modelle": modelle, "ergebnis": ergebnis,
+    pickle.dump({"zeichen": zeichen, "modelle": modelle, "falten": nur, "ergebnis": ergebnis,
                  "schluessel": [w.get("nr") for w in woerter]}, open(ziel, "wb"))
     print("gespeichert", ziel)
 
