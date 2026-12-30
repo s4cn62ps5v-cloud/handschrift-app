@@ -7,7 +7,7 @@ import { pdfErstellen } from "./pdf.js";
 import { regler } from "./regler.js";
 import { vorschau, pngErstellen } from "./render.js";
 
-const APP_VERSION = "7 (30.12.2026)";
+const APP_VERSION = "8 (30.12.2026)";
 const $ = (id) => document.getElementById(id);
 
 // ---------------------------------------------------------------------------

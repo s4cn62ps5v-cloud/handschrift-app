@@ -140,6 +140,26 @@ function ohneAnstrich(linien) {
   return linien.map((p, k) => koerper(p, k === 0 ? ankerRechts(p) : 0, KOERPER, true));
 }
 
+// Großes L: Der Fuß muss flach bleiben, sonst sieht es aus wie C oder l.
+const L_FUSS = [0.5, 0.8];  // Stellen rechts der Ecke, an denen die Höhe geprüft wird (x-Höhen)
+// So viel Fuß (waagrecht ab der Ecke) hat die Linie bis zum Punkt i schon
+function fussLaenge(p, i) {
+  let x = p[2 * i];
+  for (let k = i; k >= 0 && p[2 * k + 1] > p[2 * i + 1] - 0.2; k--) x = Math.min(x, p[2 * k]);
+  return p[2 * i] - x;
+}
+// Wie weit steigt ein Muster (beginnt bei 0/0) dort an, wenn der Fuß schon `da` lang ist?
+function fussAnstieg(pts, da) {
+  const n = pts.length / 2;
+  let s = 0;
+  for (const w of L_FUSS) {
+    let k = 0;
+    while (k < n - 1 && pts[2 * k] < w - da) k++;
+    s -= pts[2 * k + 1];
+  }
+  return s / 2;
+}
+
 export class Uebergaenge {
   // schrift: Schrift mit woerter, stueck(); sicher(w, i): Grenze i verlässlich?
   constructor(schrift, sicher, entschraegen) {
@@ -245,24 +265,28 @@ export class Uebergaenge {
     const frei0 = luft(uL, uR);
     const versatz0 = r[2 * j] - l[2 * i];
     const korrektur = (m) => (m.frei === null || frei0 === null ? 0 : m.frei - (frei0 - versatz0 + m.dx));
+    const fuss = a === "L" ? fussLaenge(l, i) : 0;
     let best = null;
     let bk = Infinity;
-    for (const k of [a + b, a + "|" + EINGANG(b), AUSGANG(a) + "|" + b, AUSGANG(a) + "||" + EINGANG(b)]) {
+    const schluessel = [a + b, a + "|" + EINGANG(b), AUSGANG(a) + "|" + b, AUSGANG(a) + "||" + EINGANG(b)];
+    if (a === "L") schluessel.push("unten|" + b, "unten||" + EINGANG(b)); // unter mehr Mustern nach einem flachen suchen
+    for (const k of schluessel) {
       const e = this.muster.get(k);
       if (!e) continue;
-      const n = Math.min(MAX_MUSTER, e.liste.length);
+      const n = Math.min(a === "L" ? 5 * MAX_MUSTER : MAX_MUSTER, e.liste.length);
       const start = rng.ganz(e.liste.length);
       const schritt = Math.max(1, Math.floor(e.liste.length / n));
       for (let q = 0; q < n; q++) {
         const m = e.liste[(start + q * schritt) % e.liste.length];
         const c = 0.25 * e.stufe + 2 * Math.abs(m.dy - soll) + 2 * Math.abs(m.y0 - l[2 * i + 1])
-          + 0.4 * winkel(m.ein, ein) + 0.4 * winkel(m.aus, aus) + 0.5 * Math.min(1, Math.abs(korrektur(m))) + 0.25 * rng.zahl();
+          + 0.4 * winkel(m.ein, ein) + 0.4 * winkel(m.aus, aus) + 0.5 * Math.min(1, Math.abs(korrektur(m))) + 0.25 * rng.zahl()
+          + (a === "L" ? 4 * Math.max(0, fussAnstieg(m.pts, fuss) - 0.2) : 0);
         if (c < bk) {
           bk = c;
           best = m;
         }
       }
-      if (best && e.liste.length >= 12 && bk < 0.7) break; // gute eigene Muster reichen
+      if (a !== "L" && best && e.liste.length >= 12 && bk < 0.7) break; // gute eigene Muster reichen
     }
     if (!best) return null;
     const m = best.pts;

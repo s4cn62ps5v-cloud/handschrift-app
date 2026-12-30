@@ -153,6 +153,33 @@ def undeutliche(wort):
     return erg
 
 
+def hochlaufende_l(wort):
+    """Große L, deren Fuß unten nicht gerade ist, sondern gleich nach oben läuft. Gemessen wird, wie weit die
+    Linie 0,25 und 0,4 L-Höhen rechts der Ecke schon gestiegen ist (Anteil der L-Höhe).
+    L mit Schlaufe oben fallen ebenfalls weg, sie lesen sich wie C."""
+    P = np.concatenate([np.array(x, dtype=float).reshape(-1, 2) for x in wort["p"]]) / SKALA
+    grenzen = [0] + list(wort["g"]) + [len(P)]
+    schlaufe = undeutliche(wort)
+    erg = []
+    for i, z in enumerate(wort["t"]):
+        a, b = grenzen[i], grenzen[i + 1]
+        if z != "L" or b - a < 2:
+            continue
+        x, y = P[a:, 0], P[a:, 1]
+        hoehe = np.ptp(y[:b - a])
+        tief = int(np.argmax(y[:b - a]))
+        ecke = int(np.argmax(y > y[tief] - 0.12 * hoehe))
+        links = x[ecke:tief + 1].min()
+        ende = min(len(x), b - a + 60) - 1
+        steigung = 0
+        for weite in (0.25, 0.4):
+            j = next((j for j in range(tief, ende) if x[j] - links >= weite * hoehe), ende)
+            steigung += (y[tief] - y[j]) / hoehe
+        if i in schlaufe or steigung > 0.34:
+            erg.append(i)
+    return erg
+
+
 def _hat_querstrich(zeichen, w, seite, st, X, Y, von, bis):
     """Hat der Buchstabe (Punkte von..bis) einen eigenen, flachen Querstrich in mittlerer Höhe?"""
     oben, unten = {"f": (-1.2, 0.35), "F": (-1.45, -0.2)}.get(zeichen, (-1.5, -0.1))
@@ -646,6 +673,8 @@ def main():
             noten = [max(n, 50) for n in noten]
         ex = wort_exportieren(w2, seiten[w["seite"]], noten, sicher)
         fremdes_entfernen(ex)
+        for i in hochlaufende_l(ex):
+            ex["s"][i] = 0   # Note 0: weder das L noch das ganze Wort noch der Übergang wird verwendet
         if undeutliche(ex):
             ex["u"] = undeutliche(ex)
         if t.isdigit() and len(t) > 1 and groesste_luecke(ex) > 0.95:
