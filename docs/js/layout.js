@@ -129,8 +129,8 @@ export function setzen(schrift, bloecke, opt = {}) {
   const fehlend = new Set();
   let seite = null;
   let zeilenIndex = 0;   // Index der Schreibzeile auf der Seite
-  let zeile = null;      // aktuelle Zeile {y, xh, neigung, steigung, x, woerter: []}
-  let abweichung = 0;    // Grundlinien-Abweichung (AR-Prozess, in x-Höhen)
+  let zeile = null;      // aktuelle Zeile {y, xh, neigung, schraege, abdrift, x, woerter: []}
+  let abweichung = 0;    // kleine Abweichung einzelner Wörter von der Zeile (in x-Höhen)
 
   // erste beschriebene Linie: in deinen Notizen meist die erste oder zweite
   const startZeile = Math.max(0, opt.startzeile ?? (rng.zahl() < 0.55 ? 0 : 1));
@@ -163,12 +163,18 @@ export function setzen(schrift, bloecke, opt = {}) {
     if (!seite || restZeilen() <= 0) neueSeite();
     const y = zeilenY(zeilenIndex);
     const xh = xhBasis * seitenSkala * Math.exp(rng.normal(0, 0.055 * f));
-    const linienVersatz = rng.quantil(sl.grundlinie_zeile_q, f, 0.08) * xh;
+    // Lage zur Linie: Die ganze Zeile liegt etwas daneben und läuft leicht schräg, bei schnellem Schreiben
+    // sinkt (seltener steigt) sie manchmal zum Ende hin. Einzelne Wörter springen kaum heraus.
+    // In deinen Notizen: Zeile -0,6 bis 0, Anfang zu Ende ±0,25, Wort ±0,16 x-Höhen.
+    const linienVersatz = clamp(rng.quantil(sl.grundlinie_zeile_q, 0.6 + 0.8 * schnell, 0.08), -0.8, 0.35) * xh;
+    const abdrift = rng.zahl() < 0.1 + 0.45 * schnell ? rng.normal(0.12, 0.16) * (0.5 + schnell) : 0;
     zeile = {
       y: y + linienVersatz,
       xh,
       neigung: neigBasis + rng.normal(0, 0.03 * f),
-      steigung: (rng.quantil(sl.steigung_q, f, 0.1) * xh) / 100,
+      schraege: clamp(rng.normal(0, 0.07 + 0.11 * schnell), -0.4, 0.4),
+      abdrift: clamp(abdrift, -0.35, 0.5),
+      abdriftAb: rng.bereich(0.35, 0.75),
       x0: rand.links + einzug + rng.normal(0, 1.4 * f),
       x: 0,
       woerter: [],
@@ -183,16 +189,18 @@ export function setzen(schrift, bloecke, opt = {}) {
     const neigung = (zeile?.neigung ?? neigBasis) + rng.normal(0, 0.05 * f);
     const w = schrift.wort(token.text, rng, { neigung, sorgfalt: 1.7 - 1.2 * schnell });
     for (const z of w.fehlend) fehlend.add(z);
-    const faktor = (ueberschrift ? st.ueberschrift_xh_faktor || 1.14 : 1) * Math.exp(rng.normal(0, 0.06 * f));
+    const faktor = (ueberschrift ? st.ueberschrift_xh_faktor || 1.14 : 1) * Math.exp(clamp(rng.normal(0, 0.025 + 0.03 * schnell), -0.1, 0.1));
     return { ...w, faktor };
   }
 
   function platzieren(token, w, ueberschrift) {
     const xh = zeile.xh * w.faktor;
-    abweichung = 0.65 * abweichung + rng.normal(0, 0.2 * f);
-    abweichung = Math.max(-1.1, Math.min(1.1, abweichung));
+    abweichung = clamp(0.6 * abweichung + rng.normal(0, 0.03 + 0.05 * schnell), -0.2, 0.2);
+    const u = clamp((zeile.x - zeile.x0) / (rand.rechts - rand.links), 0, 1);
+    const spaet = Math.max(0, (u - zeile.abdriftAb) / (1 - zeile.abdriftAb));
+    const verlauf = zeile.schraege * u + zeile.abdrift * spaet;
     const zeichenTok = token.zeichen;
-    const y = zeile.y + (zeile.x - zeile.x0) * zeile.steigung + (zeichenTok ? abweichung * 0.5 : abweichung) * zeile.xh;
+    const y = zeile.y + verlauf * zeile.xh + (zeichenTok ? abweichung * 0.5 : abweichung) * zeile.xh;
     const x = zeile.x;
     const stift = token.fett || ueberschrift ? UEBERSCHRIFT_STIFT : KUGELSCHREIBER;
     const farbe = token.farbe || BLAU;

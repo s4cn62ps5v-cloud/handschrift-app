@@ -44,6 +44,10 @@ html, body {
   padding: 6px 14px;
   font: inherit;
   font-size: 14px;
+  max-width: 60vw;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .inhalt {
@@ -166,5 +170,9 @@ dialog {
   background: var(--flaeche);
   color: var(--text);
 }
+.paket-name { font-weight: 600; font-size: 18px; margin: 4px 0; overflow-wrap: anywhere; }
+.paket-info { white-space: pre-line; margin: 4px 0 14px; overflow-wrap: anywhere; }
+.paket-meldung { margin: 4px 0 10px; color: var(--blau); font-weight: 600; }
+.app-version { margin: 10px 0 0; color: var(--leise); font-size: 13px; }
 dialog::backdrop { background: rgba(30, 30, 20, 0.3); }
 .dialog-knoepfe { display: flex; justify-content: flex-end; margin-top: 14px; }

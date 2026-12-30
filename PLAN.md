@@ -82,3 +82,12 @@ Ausgabe: PDF (Vorlage + Schrift als Vektor, als neue Seite importierbar) und PNG
 - `pdf.js` (eigener PDF-Schreiber, Vorlage + Vektorschrift), `render.js` (Vorschau, PNG in Streifen
   mit eigener PNG-Kodierung, 300/600 dpi, transparent oder mit Linien).
 - Schriftpaket wird einmal in die App geladen und lokal (IndexedDB) gespeichert.
+
+## Nachtrag App-Version 3 / Schriftpaket V3
+
+- Querstrich von A, Ä, H, F und f geht oft in den nächsten Buchstaben über: `querstrich_mitnehmen` in
+  `paket_bauen.py` trennt erst hinter dem Bein (Abstand von den Trennseiten). Buchstaben ohne Querstrich
+  werden nur noch in ganzen Wörtern benutzt.
+- Zeilenlage in `layout.js`: ganze Zeile leicht versetzt oder schräg, manchmal Absinken zum Ende, einzelne
+  Wörter kaum (Werte aus den echten Notizen).
+- Das Paket trägt Name und Datum (`stand`), die App zeigt Datei, Version und App-Version an.

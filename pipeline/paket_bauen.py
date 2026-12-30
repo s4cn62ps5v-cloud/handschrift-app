@@ -1,6 +1,6 @@
 """Schritt 4: Schriftpaket für die App bauen.
 
-Aufruf: python3 paket_bauen.py seiten.json ausrichtung.json schriftpaket.json.gz lernen.pkl [weitere.pkl]
+Aufruf: python3 paket_bauen.py seiten.json ausrichtung.json schriftpaket.json.gz lernen.pkl [weitere.pkl] [--name V3]
 
 Die Ergebnisse von lernen.py entscheiden, was ins Paket kommt: Wörter, die das (kreuzweise
 trainierte) Modell nicht als das vorgegebene Wort lesen kann, fallen weg. Jeder Buchstabe
@@ -21,6 +21,7 @@ import math
 import pickle
 import sys
 from collections import Counter, defaultdict
+from datetime import date
 
 import numpy as np
 
@@ -33,6 +34,10 @@ SKALA = 1000          # Ganzzahl-Einheiten pro x-Höhe
 TOLERANZ = 0.03       # pt, Vereinfachung der Linien
 LP_MIN = -0.7         # log-Wahrscheinlichkeit je Buchstabe, darunter ist das Wort nicht sauber lesbar
 S_MITTEL_MIN = 75     # mittlere Buchstabennote eines Wortes
+# Buchstaben, deren Querstrich in den nächsten Buchstaben übergehen kann: Abstand der Trennung hinter dem Bein
+# (Bogenlänge in x-Höhen, von den Trennseiten)
+QUERSTRICH = {"A": 0.95, "Ä": 0.95, "H": 0.8, "F": 0.5, "f": 0.39}
+OHNE_QUERSTRICH = 40   # Note für A, H, F, f ohne Querstrich: nur noch in ganzen Wörtern
 SELTEN = 25           # Zeichen mit weniger guten Proben: großzügigere Schwellen
 
 
@@ -42,7 +47,59 @@ def _bahn(w, r, seite):
     pos = [0] + [k[0] for k in kand] + [len(P)]
     typ = ["start"] + [k[1] for k in kand] + ["ende"]
     d = np.where(np.isin(np.arange(1, len(P)), st), 0, np.hypot(np.diff(X), np.diff(Y)))
-    return st, Y, [pos[i] for i in r["grenzen"]], [typ[i] for i in r["grenzen"]], np.concatenate([[0], np.cumsum(d)])
+    return st, X, Y, [pos[i] for i in r["grenzen"]], [typ[i] for i in r["grenzen"]], np.concatenate([[0], np.cumsum(d)])
+
+
+def _querung(X, Y, a, b, c, d, nah=0.3):
+    """Erster Punkt der Linie c..d, an dem sie die Linie a..b (das Bein des Buchstabens) kreuzt
+    oder von ihr ausgeht (Querstrich, der direkt am Bein ansetzt). None = berührt sie nicht."""
+    P = np.stack([X, Y], 1)
+    A, S = P[a:b - 1], P[a + 1:b] - P[a:b - 1]
+    if len(A) == 0:
+        return None
+    for q in range(c, d - 1):
+        r, w = P[q + 1] - P[q], A - P[q]
+        nenner = r[0] * S[:, 1] - r[1] * S[:, 0]
+        with np.errstate(all="ignore"):
+            t = (w[:, 0] * S[:, 1] - w[:, 1] * S[:, 0]) / nenner
+            u = (w[:, 0] * r[1] - w[:, 1] * r[0]) / nenner
+        if ((t >= 0) & (t <= 1) & (u >= 0) & (u <= 1)).any():
+            return q + 1
+    return c if np.hypot(*(P[a:b] - P[c]).T).min() < nah else None
+
+
+def querstrich_mitnehmen(w, r, st, X, Y, g, typ, s):
+    """Der Querstrich von A, H, F und f geht oft ohne Absetzen in den nächsten Buchstaben über. Er gehört trotzdem
+    zum ersten Buchstaben: Getrennt wird erst hinter dem Bein, so weit rechts wie auf den Trennseiten markiert.
+    Ändert g und typ, gibt die Stellen zurück, an denen kein solcher Querstrich war."""
+    enden = [int(e) for e in st if e > 0] + [len(s)]
+    ohne = []
+    for l in range(1, len(g)):
+        c = w["text"][l - 1]
+        if c not in QUERSTRICH:
+            continue
+        if l == len(g) - 1:
+            ohne.append(l - 1)
+            continue
+        a = max([0] + [e for e in enden if e <= g[l]])       # Strich, auf dem die Grenze liegt
+        if a <= g[l - 1]:
+            ohne.append(l - 1)
+            continue
+        ende = min([e for e in enden if e > a][0], g[l + 1])
+        q = _querung(X, Y, g[l - 1], a, a, ende)
+        if q is None or s[q] - s[a] > 2.0:
+            ohne.append(l - 1)
+            continue
+        # bis zum ersten Hochpunkt des nächsten Buchstabens: höchstens die halbe Strecke
+        y = Y[q:ende]
+        hoch = next((i for i in range(1, len(y) - 1) if y[i] < y[0] - 0.12 and y[i + 1:i + 4].min(initial=9) > y[i]), len(y) - 1)
+        hand = (w.get("grenzen_fest") or [None] * len(w["text"]))[l - 1]
+        weg = min(QUERSTRICH[c], 0.5 * (s[q + hoch] - s[q]))
+        if hand:
+            weg = max(0.1, float(s[min(hand[0], len(s) - 1)] - s[q]))
+        g[l] = int(min(np.searchsorted(s[q:ende], s[q] + weg) + q, ende - 1))
+        typ[l] = "quer"
+    return ohne
 
 
 def feinlage_messen(woerter, urteil, seiten):
@@ -55,7 +112,7 @@ def feinlage_messen(woerter, urteil, seiten):
             continue
         w = dict(w, text=r["text"], ausr=dict(w["ausr"]))
         punkte_abtrennen(w, seiten[w["seite"]])
-        _, _, g, typ, s = _bahn(w, r, seiten[w["seite"]])
+        _, _, _, g, typ, s = _bahn(w, r, seiten[w["seite"]])
         for l, zone in enumerate(w["grenzen_fest"]):
             if zone and typ[l + 1] == "tal":
                 je[w["text"][l]].append(float(np.clip(s[min(zone[0], len(s) - 1)] - s[g[l + 1]], 0, 0.7)))
@@ -68,12 +125,28 @@ def feinlage_messen(woerter, urteil, seiten):
     return erg
 
 
+def _hat_querstrich(zeichen, w, seite, st, X, Y, von, bis):
+    """Hat der Buchstabe (Punkte von..bis) einen eigenen, flachen Querstrich in mittlerer Höhe?"""
+    oben, unten = {"f": (-1.2, 0.35), "F": (-1.45, -0.2)}.get(zeichen, (-1.5, -0.1))
+    schnitte = [von] + [int(e) for e in st if von < e < bis] + [bis]
+    teile = [(X[a:b], Y[a:b]) for a, b in zip(schnitte, schnitte[1:])]
+    links, rechts = X[von:bis].min() - 0.4, X[von:bis].max() + 0.6
+    for i in w["ausr"]["nach"]:
+        for teil in seite["striche"][i]["teile"]:
+            p = np.array(teil, dtype=float)
+            y = (p[:, 1] - w["bl"]) / w["xh"]
+            teile.append(((p[:, 0] + w["neigung"] * (p[:, 1] - w["bl"])) / w["xh"], y))
+    return any(np.ptp(x) > 0.35 and np.ptp(y) < 0.7 * np.ptp(x) and oben < y.mean() < unten
+               and links < x.mean() < rechts for x, y in teile)
+
+
 def neue_grenzen(w, r, seite, fein):
     """Trennung aus lernen.py in das Segment-Format der Ausrichtung übernehmen. Schnitte an Tiefpunkten
     rücken ein kleines Stück auf den Verbindungsstrich, so wie auf den Trennseiten von Hand markiert."""
     a = w["ausr"]
-    st, Y, g, typ, s = _bahn(w, r, seite)
+    st, X, Y, g, typ, s = _bahn(w, r, seite)
     n = len(s)
+    ohne = querstrich_mitnehmen(w, r, st, X, Y, g, typ, s)
     for l in range(1, len(g) - 1):
         if typ[l] == "tal":
             ende = int(st[np.searchsorted(st, g[l], side="right")]) - 1
@@ -85,6 +158,9 @@ def neue_grenzen(w, r, seite, fein):
     segmente = [{"z": z, "von": g[i], "bis": g[i + 1], "typ_start": typ[i]} for i, z in enumerate(w["text"])]
     noten = [int(round(100 * p)) for p in r["s"]]
     sicher = [int(round(100 * p)) for p in r["m"]]
+    for i in ohne:
+        if not _hat_querstrich(w["text"][i], w, seite, st, X, Y, g[i], g[i + 1]):
+            noten[i] = min(noten[i], OHNE_QUERSTRICH)
     return dict(w, ausr=dict(a, segmente=segmente)), noten, sicher
 
 
@@ -152,7 +228,7 @@ def wort_exportieren(w, seite, noten, sicher):
         q = np.round(np.stack([(pts[:, 0] - x0) / xh, (pts[:, 1] - bl) / xh], 1) * SKALA).astype(int)
         neu_teile.append(q.flatten().tolist())
     g_idx = [abbildung[g] for g in grenzen]
-    typ_code = "".join({"absetzen": "a", "tal": "t", "auf": "t", "hoch": "h", "ecke": "c"}[t] for t in typen)
+    typ_code = "".join({"absetzen": "a", "tal": "t", "auf": "t", "quer": "t", "hoch": "h", "ecke": "c"}[t] for t in typen)
     # nachträgliche Striche: Buchstaben zuordnen (nach x-Mitte)
     seg_x = []
     for s in a["segmente"]:
@@ -481,7 +557,9 @@ def unterstriche_sammeln(woerter, seiten):
 
 
 def main():
-    seiten_pfad, ausr_pfad, ziel, *modelle = sys.argv[1:]
+    args = sys.argv[1:]
+    name = args.pop(args.index("--name") + 1) if "--name" in args else "ohne Namen"
+    seiten_pfad, ausr_pfad, ziel, *modelle = [a for a in args if a != "--name"]
     seiten = json.load(open(seiten_pfad))
     woerter = json.load(open(ausr_pfad))["woerter"]
     urteil = {}
@@ -552,7 +630,8 @@ def main():
     st = statistiken(woerter, seiten)
     ul = unterstriche_sammeln(woerter, seiten)
     paket = {
-        "version": 2,
+        "version": 2,          # Format
+        "stand": {"name": name, "datum": date.today().strftime("%d.%m.%Y")},   # zeigt die App an
         "skala": SKALA,
         "stift": {"farbe": "#03468F", "breite_pt": 0.992},
         "statistik": st,

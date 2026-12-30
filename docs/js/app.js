@@ -6,6 +6,7 @@ import { ausHTML, ausText, bloeckeZuHTML } from "./eingabe.js";
 import { pdfErstellen } from "./pdf.js";
 import { vorschau, pngErstellen } from "./render.js";
 
+const APP_VERSION = "3 (30.12.2026)";
 const $ = (id) => document.getElementById(id);
 
 // ---------------------------------------------------------------------------
@@ -60,6 +61,7 @@ const merken = () => localStorage.setItem("einstellungen", JSON.stringify(einste
 
 let schrift = null;
 let paketInfo = "";
+let paketName = "";
 let startwert = (Math.random() * 2 ** 31) >>> 0;
 let ergebnis = null;
 let pdfDatei = null;
@@ -87,19 +89,44 @@ async function paketAusBytes(bytes) {
   } else {
     text = new TextDecoder().decode(u8);
   }
-  const paket = JSON.parse(text);
+  let paket;
+  try {
+    paket = JSON.parse(text);
+  } catch {
+    throw new Error("Diese Datei ist kein Schriftpaket.");
+  }
   if (!paket.woerter || !paket.statistik) throw new Error("Diese Datei ist kein Schriftpaket.");
   return paket;
 }
 
-async function paketAktivieren(bytes) {
+function paketKnopf() {
+  $("paket-knopf").textContent = schrift ? `Schrift: ${paketName} ✓` : "Kein Schriftpaket";
+}
+
+function paketDialogFuellen(meldung = "") {
+  $("paket-meldung").textContent = meldung;
+  $("paket-meldung").hidden = !meldung;
+  $("paket-name").textContent = schrift ? paketName : "";
+  $("paket-info").textContent = schrift ? paketInfo : "Noch kein Schriftpaket geladen.";
+  $("app-version").textContent = `App-Version ${APP_VERSION}`;
+}
+
+// datei: { name, geladen } der gewählten Datei (fehlt bei Paketen, die eine ältere App-Version gespeichert hat)
+async function paketAktivieren(bytes, datei) {
   $("paket-knopf").textContent = "Schrift wird geladen …";
   await pause();
   const paket = await paketAusBytes(bytes);
   schrift = new Schrift(paket);
   const zeichen = new Set(schrift.woerter.flatMap((w) => w.z));
-  paketInfo = `${schrift.woerter.length.toLocaleString("de-DE")} Wörter deiner Schrift, ${zeichen.size} verschiedene Zeichen, ${schrift.unterstriche.length} Unterstriche.`;
-  $("paket-knopf").textContent = "Schrift geladen ✓";
+  const stand = paket.stand;
+  paketName = datei?.name?.replace(/(\.json)?(\.gz)?$/i, "") || (stand ? `Version ${stand.name}` : "geladen");
+  const zeilen = [];
+  if (datei?.name) zeilen.push(`Datei: ${datei.name}`);
+  zeilen.push(stand ? `Version im Paket: ${stand.name} vom ${stand.datum}` : "Version im Paket: ältere (ohne Nummer)");
+  if (datei?.geladen) zeilen.push(`Geladen am ${new Date(datei.geladen).toLocaleString("de-DE", { dateStyle: "medium", timeStyle: "short" })}`);
+  zeilen.push(`${schrift.woerter.length.toLocaleString("de-DE")} Wörter deiner Schrift, ${zeichen.size} verschiedene Zeichen, ${schrift.unterstriche.length} Unterstriche`);
+  paketInfo = zeilen.join("\n");
+  paketKnopf();
   $("willkommen").hidden = true;
 }
 
@@ -109,14 +136,18 @@ async function paketDateiGewaehlt(ereignis) {
   if (!datei) return;
   try {
     const bytes = await datei.arrayBuffer();
-    await paketAktivieren(bytes);
+    const info = { name: datei.name, geladen: Date.now() };
+    await paketAktivieren(bytes, info);
     await speicherSchreiben("paket", bytes);
-    hinweis("Schriftpaket gespeichert. Du kannst jetzt Text einfügen und auf „Schreiben“ tippen.");
-    $("paket-dialog").open && $("paket-dialog").close();
+    await speicherSchreiben("paket-datei", info);
+    if ($("paket-dialog").open) paketDialogFuellen("✓ Neu geladen und gespeichert");
+    if (ergebnis) await schreiben(); // Vorschau gleich mit der neuen Schrift
+    else hinweis(`„${datei.name}“ ist geladen. Du kannst jetzt Text einfügen und auf „Schreiben“ tippen.`);
   } catch (e) {
     console.error(e);
     hinweis(`Das Schriftpaket konnte nicht geladen werden: ${e.message}`, true);
-    $("paket-knopf").textContent = schrift ? "Schrift geladen ✓" : "Kein Schriftpaket";
+    paketKnopf();
+    if ($("paket-dialog").open) paketDialogFuellen(`Nicht geladen: ${e.message}`);
   }
 }
 
@@ -127,7 +158,7 @@ async function start() {
   try {
     const bytes = await speicherLesen("paket");
     if (bytes) {
-      await paketAktivieren(bytes);
+      await paketAktivieren(bytes, await speicherLesen("paket-datei"));
     } else {
       $("paket-knopf").textContent = "Kein Schriftpaket";
       $("willkommen").hidden = false;
@@ -371,7 +402,7 @@ $("png").addEventListener("click", () => teilen(pngDateien));
 $("paket-datei-1").addEventListener("change", paketDateiGewaehlt);
 $("paket-datei-2").addEventListener("change", paketDateiGewaehlt);
 $("paket-knopf").addEventListener("click", () => {
-  $("paket-info").textContent = schrift ? paketInfo : "Noch kein Schriftpaket geladen.";
+  paketDialogFuellen();
   $("paket-dialog").showModal();
 });
 
