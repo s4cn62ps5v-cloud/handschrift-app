@@ -621,6 +621,53 @@ def unterstriche_sammeln(woerter, seiten):
     return erg
 
 
+def anfangszeichen_sammeln(woerter, seiten):
+    """Anführungszeichen unten („): Die Texterkennung liest sie nicht. Gesucht werden zwei kurze, steile Striche
+    dicht nebeneinander an der Grundlinie, kurz vor einem Wort und in keinem anderen Wort verwendet."""
+    erg = []
+    pro_seite = defaultdict(list)
+    for w in woerter:
+        if w.get("xh"):
+            pro_seite[w["seite"]].append(w)
+    for sn, ws in sorted(pro_seite.items()):
+        belegt = {i for w in ws if any(c.isalnum() for c in w.get("text") or "")
+                  for i in ((w["ausr"]["haupt"] + w["ausr"]["nach"]) if w.get("ausr") else [])}
+        kurz = []
+        for st in seiten[sn]["striche"]:
+            if st["id"] in belegt or len(st["teile"]) != 1:
+                continue
+            q = np.array(st["teile"][0], dtype=float)
+            if len(q) < 2:
+                continue
+            bx, by = np.ptp(q[:, 0]), np.ptp(q[:, 1])
+            oben, unten = q[np.argmin(q[:, 1])], q[np.argmax(q[:, 1])]
+            if 1.5 < by < 6.5 and bx < by and oben[0] >= unten[0] - 0.3 and by > 0.64 * np.hypot(*np.diff(q, axis=0).T).sum():
+                kurz.append((st["id"], q, st["breite"]))
+        for i, a, breite in kurz:
+            for j, b, _ in kurz:
+                abstand = b[:, 0].mean() - a[:, 0].mean()
+                if i == j or not 1.0 < abstand < 4.5 or abs(a[:, 1].mean() - b[:, 1].mean()) > 1.8:
+                    continue
+                if not 0.5 < np.ptp(a[:, 1]) / np.ptp(b[:, 1]) < 2:
+                    continue
+                ym = (a[:, 1].mean() + b[:, 1].mean()) / 2
+                rechts = b[:, 0].max()
+                danach = [w for w in ws if len(w.get("text") or "") > 1 and w["text"][0].isalpha()
+                          and -0.6 < (w["bbox"][0] - rechts) / w["xh"] < 1.8 and -0.15 < (ym - w["bl"]) / w["xh"] < 0.55]
+                if not danach:
+                    continue
+                w = min(danach, key=lambda w: abs(ym - w["bl"]))
+                xh, x0 = w["xh"], min(a[:, 0].min(), b[:, 0].min())
+                teile = []
+                for q in (a, b):
+                    q = neu_abtasten(q, SCHRITT)
+                    q = q[dp_vereinfachen(q, TOLERANZ, [])]
+                    teile.append(np.round(np.stack([(q[:, 0] - x0) / xh, (q[:, 1] - w["bl"]) / xh], 1) * SKALA).astype(int).flatten().tolist())
+                erg.append({"t": "„", "s": [90], "m": [], "xh": round(xh, 3), "nb": round(w["neigung"], 3), "sb": round(breite, 2),
+                            "p": teile, "g": [], "gt": "", "d": [], "src": [sn, w["zeile"], w["pos"]]})
+    return erg
+
+
 def main():
     args = sys.argv[1:]
     name = args.pop(args.index("--name") + 1) if "--name" in args else "ohne Namen"
@@ -696,6 +743,9 @@ def main():
         for _, _, _, w2, noten, sicher in beste:
             paket_woerter.append(wort_exportieren(w2, seiten[w2["seite"]], noten, sicher))
         print("ergänzt für", z, [x[3]["text"] for x in beste], file=sys.stderr)
+    unten = anfangszeichen_sammeln(woerter, seiten)
+    print(len(unten), "Anführungszeichen unten", file=sys.stderr)
+    paket_woerter += unten
     st = statistiken(woerter, seiten)
     ul = unterstriche_sammeln(woerter, seiten)
     paket = {

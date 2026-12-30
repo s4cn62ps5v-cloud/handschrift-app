@@ -12,6 +12,7 @@
 // Passen zwei Stücke nicht direkt zusammen, verbindet sie ein echter Überleitungsstrich (uebergang.js). Abgesetzt
 // wird nur dort, wo es auch in den Notizen üblich ist (nach i, Umlauten, vielen Großbuchstaben).
 
+import { akzenteTrennen, akzentZeichnen } from "./akzente.js";
 import { Uebergaenge, QUER } from "./uebergang.js";
 
 const SATZ = new Set([...".,:;!?-()[]\"'„“‚‘/"]);
@@ -29,6 +30,7 @@ const RICHTUNG_LAENGE = 0.3; // Bogenlänge (x-Höhen) für die Schreibrichtung 
 const OBEN_KOSTEN = 1.5;   // Naht nach oben endenden Buchstaben mit unpassendem Folgestück
 const UEBERGANG_KOSTEN = 0.5; // Naht mit einem neuen Überleitungsstrich aus echten Übergängen
 const DEUTLICH = 0.75;     // so oft wird statt einer leicht verwechselbaren Form eine klare gesucht
+const LOCH_MAX = 0.35;     // größter Abstand zwischen zwei Kleinbuchstaben beim Absetzen (x-Höhen)
 const NAHT_RADIUS = 0.16;  // so viel wird an einer Naht weich neu gezogen (x-Höhen)
 
 const RUND = new Set([..."acdgoqäö"]);
@@ -292,7 +294,13 @@ export class Schrift {
 
   // Wort bauen. rng: Zufallsquelle. Rückgabe in x-Höhen-Einheiten mit Zielneigung.
   wort(text, rng, { neigung = 0.35, sorgfalt = 1 } = {}) {
-    const z = Array.from(text);
+    if (text === "„" && !this.index.has("„") && this.index.has('"')) {
+      // älteres Schriftpaket: die oberen Anführungszeichen nach unten setzen
+      const e = this.wort('"', rng, { neigung, sorgfalt });
+      const tiefer = 0.1 - (e.oben + e.unten) / 2;
+      return { ...e, haupt: e.haupt.map((p) => verschieben(p, 0, tiefer)), nach: e.nach.map((p) => verschieben(p, 0, tiefer)), oben: e.oben + tiefer, unten: e.unten + tiefer };
+    }
+    const { z, akzente } = akzenteTrennen(Array.from(text));
     const deutlich = rng.zahl() < DEUTLICH; // leicht verwechselbare Formen (L mit Schlaufe) diesmal meiden?
     const N = z.length;
     // 1. Kandidaten (Knoten) sammeln
@@ -345,6 +353,8 @@ export class Schrift {
     const absetzen = z.map((b, i) => {
       if (!i) return true;
       const p = this.uebergaenge.absetzAnteil(z[i - 1], b);
+      // zwischen Kleinbuchstaben nur, wo die Hand fast immer absetzt: sonst sieht es nach einer Lücke aus
+      if (KLEIN.test(z[i - 1]) && !"iäöü".includes(z[i - 1])) return p > 0.8;
       return p > 0.8 || (p > 0.2 && rng.zahl() < p);
     });
     // 2. Bester Pfad (Viterbi über die Knoten)
@@ -388,14 +398,57 @@ export class Schrift {
       const key = s.wi * 64 + s.a;
       this.nutzung.set(key, (this.nutzung.get(key) || 0) + 1);
     }
-    const erg = this.#zusammensetzen(stuecke, rng, neigung, absetzen);
+    const erg = this.#zusammensetzen(stuecke, rng, neigung, absetzen, akzente);
+    if (text === '"' && erg.haupt.length) {
+      // manche Proben hängen so hoch, dass sie in die Zeile darüber ragen
+      const mitte = (erg.oben + erg.unten) / 2;
+      const dy = Math.max(-1.75, Math.min(-1.25, mitte)) - mitte;
+      erg.haupt = erg.haupt.map((p) => verschieben(p, 0, dy));
+      erg.nach = erg.nach.map((p) => verschieben(p, 0, dy));
+      erg.oben += dy;
+      erg.unten += dy;
+    }
     erg.fehlend = fehlend;
     erg.stuecke = stuecke.length;
     erg.quellen = stuecke.map(({ wi, a, b }) => ({ wi, a, b }));
     return erg;
   }
 
-  #zusammensetzen(stuecke, rng, neigung, absetzen) {
+  // Ein eigener Kommastrich (entschrägt, von oben nach unten), für Akzente
+  #komma(rng) {
+    const liste = this.index.get(",");
+    if (!liste) return Float32Array.from([0.1, 0, 0, 0.4]);
+    const k = 3 * rng.ganz(liste.length / 3);
+    const w = this.woerter[liste[k]];
+    const st = this.stueck(w, liste[k + 1], liste[k + 2]).haupt.map((p) => entschraegen(p, w.nb));
+    const p = st.reduce((a, b) => (b.length > a.length ? b : a), st[0] ?? Float32Array.from([0.1, 0, 0, 0.4]));
+    if (p[1] <= p[p.length - 1]) return p;
+    const q = new Float32Array(p.length);
+    for (let i = 0; i < p.length; i += 2) {
+      q[i] = p[p.length - 2 - i];
+      q[i + 1] = p[p.length - 1 - i];
+    }
+    return q;
+  }
+
+  // Die meisten Striche im Schriftpaket sind Aufzählungsstriche. Im Wort ist ein Bindestrich viel kürzer,
+  // und nach beiden Seiten bleibt Luft (gemessen an „Österreich-Ungarn“, „Schwarz-Weiß“, „Ich-Erzähler“ ...).
+  #strichKuerzen(h, imWort, rng) {
+    const breite = maxX(h, 0) - minX(h, 0);
+    const ziel = imWort ? 0.4 + 0.3 * rng.zahl() : Math.min(breite, 0.9 + 0.35 * rng.zahl());
+    const f = Math.min(1, ziel / Math.max(0.05, breite));
+    const [o, u] = hoehenBereich(h);
+    const mitte = (o + u) / 2;
+    const hoehe = imWort ? Math.max(-0.85, Math.min(-0.5, mitte)) : mitte;
+    for (const p of h) {
+      for (let i = 0; i < p.length; i += 2) {
+        p[i] *= f;
+        p[i + 1] = hoehe + (p[i + 1] - mitte) * f;
+      }
+    }
+  }
+
+  #zusammensetzen(stuecke, rng, neigung, absetzen, akzente) {
     const haupt = [];
     const nach = [];
     let letzter = null; // letzter Punkt [x, y]
@@ -424,6 +477,8 @@ export class Schrift {
         }
       }
       if (!h.length) continue;
+      const strich = s.b === s.a + 1 && w.z[s.a] === "-";
+      if (strich) this.#strichKuerzen(h, stuecke.length > 1, rng);
       const mnx = minX(h, 0);
       const mxx = maxX(h, 0);
       let dx;
@@ -447,7 +502,10 @@ export class Schrift {
         let luecke = Math.max(0.08, rng.quantil(this.absetzLuecke, 0.8, 0.1));
         // Ziffern einer Zahl gehören dicht zusammen
         if (/[0-9]/.test(vorZeichen) && /[0-9]/.test(w.z[s.a])) luecke = Math.min(luecke, 0.35);
+        if (strich || vorZeichen === "-") luecke = 0.35 + 0.25 * rng.zahl();
         dx = echt ?? maxXbisher + luecke - mnx;
+        // zwischen Kleinbuchstaben (meist nach dem i) darf kein Loch bleiben
+        if (echt !== null && KLEIN.test(vorZeichen)) dx = Math.min(dx, maxXbisher + LOCH_MAX - mnx);
         dy = 0;
       }
       const verschoben = h.map((p) => verschieben(p, dx, 0));
@@ -463,6 +521,12 @@ export class Schrift {
         haupt.push(...verschoben);
       }
       for (const p of d) nach.push(verschieben(p, dx, 0));
+      for (const { i, art } of akzente) {
+        if (i < s.i || i >= s.j) continue;
+        const q = s.a + i - s.i;
+        const koerper = this.stueck(w, q, q + 1).haupt.map((p) => verschieben(entschraegen(p, w.nb), dx, 0));
+        nach.push(...akzentZeichnen(art, koerper, () => this.#komma(rng), neigung, rng));
+      }
       const l = haupt[haupt.length - 1];
       letzter = [l[l.length - 2], l[l.length - 1]];
       maxXbisher = Math.max(maxXbisher, mxx + dx);

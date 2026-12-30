@@ -2,6 +2,7 @@
 // Alle Maße in PDF-Punkten (1 pt = 1/72 Zoll), y nach unten.
 
 import { zufall } from "./zufall.js";
+import { kannAkzent } from "./akzente.js";
 
 export const VORLAGEN = {
   liniert: {
@@ -43,11 +44,11 @@ const ABKUERZUNGEN = new Set(["z.B.", "ca.", "bzw.", "usw.", "d.h.", "u.a.", "vg
 
 function zeichenNormalisieren(t) {
   t = t.replace(/-->|->/g, "→").replace(/==>|=>/g, "⇒").replace(/[–—]/g, "-").replace(/•/g, "-");
-  t = t.replace(/…/g, "...").replace(/[’]/g, "'").replace(/[«»]/g, '"');
-  // fremde Akzente entfernen (ä, ö, ü, ß bleiben)
+  t = t.replace(/…/g, "...").replace(/[’‘‚´`]/g, "'").replace(/[“”«»″]/g, '"'); // „ bleibt: steht unten
+  // ä, ö, ü, ß und die Akzente, die schrift.js zeichnen kann, bleiben; andere entfernen
   return t.normalize("NFD").replace(/([a-zA-Z])[̀-ͯ]+/g, (m, b) => {
     const ganz = m.normalize("NFC");
-    return "äöüÄÖÜ".includes(ganz) ? ganz : b;
+    return "äöüÄÖÜ".includes(ganz) || (ganz.length === 1 && kannAkzent(ganz)) ? ganz : b;
   }).normalize("NFC");
 }
 
@@ -352,7 +353,7 @@ export function setzen(schrift, bloecke, opt = {}) {
       else if (zeile.woerter.length === 0) luecke = 0;
       else luecke = rng.quantil(sl.wortabstand_q, 0.6 + 0.4 * f, 0.1) * zeile.xh;
       const vorherZeichen = zeile.woerter.length && gebaut[i - 1]?.t.vorZeichen;
-      if (vorherZeichen) luecke = rng.normal(0.15, 0.08) * zeile.xh;
+      if (vorherZeichen) luecke = (/[„"]/.test(gebaut[i - 1].t.text) ? clamp(rng.normal(0.45, 0.1), 0.25, 0.7) : rng.normal(0.15, 0.08)) * zeile.xh;
       if (zeile.x + luecke + breitePt > rand.rechts + rng.normal(0, 3) && zeile.woerter.length > 0 && !t.haengtAn) {
         zeileAbschliessen();
         neueZeile(einzug + haengend);

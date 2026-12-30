@@ -105,4 +105,11 @@ Ausgabe: PDF (Vorlage + Schrift als Vektor, als neue Seite importierbar) und PNG
 - Großes L nur mit flachem Fuß und ohne Schlaufe oben (`hochlaufende_l`, Note 0); `uebergang.js` nimmt nach L flache Muster.
 - Regler: Größe 75–125 % in 5er-Rasten (nach kurzem Halten 1 %), Ordentlich–Schnell in fünf Stufen (nach kurzem Halten 1 %).
 - Überschriften haben genau einen Unterstrich je Zeile.
-- Offen: „Lampe“ hat manchmal eine Lücke („Lam pe“, Naht m|p); mehr Proben für Y.
+- Offen: mehr Proben für Y.
+
+## Nachtrag App-Version 12, Schriftpaket V7
+
+- `anfangszeichen_sammeln`: 14 echte „ (unten) aus den Seiten; ohne sie setzt die App die oberen Zeichen nach unten.
+- `akzente.js`: Akzente aus eigenen Kommastrichen über/unter dem eigenen Buchstaben (nicht bei i, j).
+- Bindestrich im Wort 0,4–0,7 x-Höhen lang, 0,35–0,6 Abstand (vorher Aufzählungsstriche, 0,95 lang, 0,08 Abstand).
+- Zwischen Kleinbuchstaben wird nur noch nach i, ä, ö, ü abgesetzt, Abstand höchstens 0,35 (`LOCH_MAX`).
