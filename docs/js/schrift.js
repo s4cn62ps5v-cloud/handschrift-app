@@ -28,6 +28,7 @@ const MIN_PROBEN = 4;      // gibt es weniger saubere Proben eines Zeichens, hel
 const RICHTUNG_LAENGE = 0.3; // Bogenlänge (x-Höhen) für die Schreibrichtung an einer Grenze
 const OBEN_KOSTEN = 1.5;   // Naht nach oben endenden Buchstaben mit unpassendem Folgestück
 const UEBERGANG_KOSTEN = 0.5; // Naht mit einem neuen Überleitungsstrich aus echten Übergängen
+const DEUTLICH = 0.75;     // so oft wird statt einer leicht verwechselbaren Form eine klare gesucht
 const NAHT_RADIUS = 0.16;  // so viel wird an einer Naht weich neu gezogen (x-Höhen)
 
 const RUND = new Set([..."acdgoqäö"]);
@@ -111,6 +112,7 @@ export class Schrift {
       vGesamt: n,
       g: w.g,
       gt: w.gt,
+      u: w.u || [],
       d: w.d.map(([b, p]) => ({ b, pts: Float32Array.from(p, (v) => v / s) })),
     };
   }
@@ -291,6 +293,7 @@ export class Schrift {
   // Wort bauen. rng: Zufallsquelle. Rückgabe in x-Höhen-Einheiten mit Zielneigung.
   wort(text, rng, { neigung = 0.35, sorgfalt = 1 } = {}) {
     const z = Array.from(text);
+    const deutlich = rng.zahl() < DEUTLICH; // leicht verwechselbare Formen (L mit Schlaufe) diesmal meiden?
     const N = z.length;
     // 1. Kandidaten (Knoten) sammeln
     const beginnt = Array.from({ length: N + 1 }, () => []);
@@ -332,6 +335,7 @@ export class Schrift {
           // Abwechslung; ganze, echte Wörter dürfen sich aber eher wiederholen als zerstückelt werden
           c += 0.35 * Math.min(ganz ? 2 : 5, this.nutzung.get(wi * 64 + a) || 0);
           c += rng.zahl() * 0.3;
+          if (deutlich && w.u.some((q) => q >= a && q < b)) c += 2.5;
           beginnt[i].push({ i, j, wi, a, b, c, best: Infinity, vor: null });
         }
       }

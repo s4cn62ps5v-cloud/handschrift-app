@@ -125,6 +125,34 @@ def feinlage_messen(woerter, urteil, seiten):
     return erg
 
 
+def y_stamm_mitnehmen(text, st, Y, g, typ, s):
+    """Endet ein großes Y schon in der Gabel, gehört der Abstrich danach noch dazu: bis kurz hinter den
+    Tiefpunkt weiterrücken. Ändert g und typ."""
+    for l in range(1, len(g) - 1):
+        if text[l - 1] != "Y" or Y[g[l - 1]:g[l]].max() > -0.3:
+            continue
+        ende = min([int(e) for e in st if e > g[l]] + [g[l + 1]])
+        y = Y[g[l]:ende]
+        tief = next((i for i in range(1, len(y)) if y[i] > -0.35 and y[i] - y[i:i + 6].min() > 0.02 and y[i] >= y[:i + 1].max()), None)
+        if tief is None:
+            continue
+        g[l] = int(min(np.searchsorted(s[g[l]:ende], s[g[l] + tief] + 0.1) + g[l], ende - 1))
+        typ[l] = "quer"       # Schnitt auf dem durchgehenden Verbindungsstrich
+
+
+def undeutliche(wort):
+    """Buchstaben, die richtig, aber leicht zu verwechseln sind: L mit Schlaufe oben (sieht aus wie C).
+    Die App nimmt meistens deutlichere Formen."""
+    P = np.concatenate([np.array(x, dtype=float).reshape(-1, 2) for x in wort["p"]]) / SKALA
+    grenzen = [0] + list(wort["g"]) + [len(P)]
+    erg = []
+    for i, z in enumerate(wort["t"]):
+        y = P[grenzen[i]:grenzen[i + 1], 1]
+        if z == "L" and len(y) and y[0] - y.min() > 0.3:
+            erg.append(i)
+    return erg
+
+
 def _hat_querstrich(zeichen, w, seite, st, X, Y, von, bis):
     """Hat der Buchstabe (Punkte von..bis) einen eigenen, flachen Querstrich in mittlerer Höhe?"""
     oben, unten = {"f": (-1.2, 0.35), "F": (-1.45, -0.2)}.get(zeichen, (-1.5, -0.1))
@@ -155,6 +183,7 @@ def neue_grenzen(w, r, seite, fein):
             hoch = g[l] + (int(np.argmax(np.diff(y) > 0.005)) if (np.diff(y) > 0.005).any() else len(y) - 1)
             ziel = s[g[l]] + min(fein.get(w["text"][l - 1], fein[None]), 0.45 * (s[min(hoch, n - 1)] - s[g[l]]))
             g[l] = int(min(np.searchsorted(s[g[l]:ende + 1], ziel) + g[l], ende))
+    y_stamm_mitnehmen(w["text"], st, Y, g, typ, s)
     segmente = [{"z": z, "von": g[i], "bis": g[i + 1], "typ_start": typ[i]} for i, z in enumerate(w["text"])]
     noten = [int(round(100 * p)) for p in r["s"]]
     sicher = [int(round(100 * p)) for p in r["m"]]
@@ -617,6 +646,8 @@ def main():
             noten = [max(n, 50) for n in noten]
         ex = wort_exportieren(w2, seiten[w["seite"]], noten, sicher)
         fremdes_entfernen(ex)
+        if undeutliche(ex):
+            ex["u"] = undeutliche(ex)
         if t.isdigit() and len(t) > 1 and groesste_luecke(ex) > 0.95:
             grund["Zahl mit Lücke"] += 1   # mehrere Zahlen als eine gelesen
             continue
