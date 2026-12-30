@@ -7,7 +7,7 @@ import { pdfErstellen } from "./pdf.js";
 import { regler } from "./regler.js";
 import { vorschau, pngErstellen } from "./render.js";
 
-const APP_VERSION = "10 (30.12.2026)";
+const APP_VERSION = "11 (30.12.2026)";
 const $ = (id) => document.getElementById(id);
 
 // ---------------------------------------------------------------------------
@@ -249,7 +249,9 @@ const reglerSchnell = reglerEinrichten("schnell", {
   feinWeg: 5,
   feinStriche: 5,
   stufe: true,
-  text: (r, fein) => (fein || r % 25 ? prozent(r) : STUFEN[r / 25][0]),
+  feinSichtbar: true,
+  text: (r, fein) => (fein || r % 25 ? "" : STUFEN[r / 25][0]), // zwischen den Stufen steht nichts
+  vorlesen: (r) => (r % 25 ? `zwischen ${STUFEN[Math.floor(r / 25)][0]} und ${STUFEN[Math.ceil(r / 25)][0]}` : STUFEN[r / 25][0]),
   umrechnen: ausRegler,
 });
 const reglerGroesse = reglerEinrichten("groesse", {

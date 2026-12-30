@@ -15,9 +15,10 @@ const MESSZEIT = 70;       // ms, über die das Tempo gemessen wird (ruhig genug
 
 // optionen: raste (Schrittweite beim Schieben, 0 = stufenlos), mitte (hervorgehobener Wert, liegt auf dem Raster),
 // feinWeg (Fingerweg je Schritt in der Feineinstellung, px),
-// feinStriche (Abstand der feinen Striche), text(wert, fein) für die Anzeige über dem Griff,
+// feinStriche (Abstand der feinen Striche), feinSichtbar (true = feine Striche immer zeigen),
+// text(wert, fein) für die Anzeige über dem Griff (leer = keine), vorlesen(wert) für Bedienungshilfen,
 // stufe (true = Text steht in Ruhe auch klein unter dem Griff), start(), bewegt(wert), fertig(wert)
-export function regler(input, { raste = 0, mitte = 0, feinWeg = 14, feinStriche = 1, text = null, stufe = false, start, bewegt, fertig }) {
+export function regler(input, { raste = 0, mitte = 0, feinWeg = 14, feinStriche = 1, feinSichtbar = false, text = null, vorlesen = null, stufe = false, start, bewegt, fertig }) {
   const min = Number(input.min);
   const max = Number(input.max);
   const schiene = document.createElement("div");
@@ -31,6 +32,7 @@ export function regler(input, { raste = 0, mitte = 0, feinWeg = 14, feinStriche 
 
   if (raste) {
     schiene.classList.add("mit-rasten");
+    if (feinSichtbar) schiene.classList.add("fein-sichtbar");
     const striche = document.createElement("div");
     striche.className = "striche";
     striche.setAttribute("aria-hidden", "true");
@@ -63,8 +65,10 @@ export function regler(input, { raste = 0, mitte = 0, feinWeg = 14, feinStriche 
     const v = Number(input.value);
     schiene.style.setProperty("--anteil", anteil(v));
     if (!text) return;
-    blase.textContent = text(v, Boolean(zug?.fein));
-    input.setAttribute("aria-valuetext", text(v, false));
+    const oben = text(v, Boolean(zug?.fein));
+    if (oben) blase.textContent = oben;
+    blase.hidden = !oben;
+    input.setAttribute("aria-valuetext", vorlesen ? vorlesen(v) : text(v, false));
     if (schild) schild.textContent = text(v, false);
   };
 

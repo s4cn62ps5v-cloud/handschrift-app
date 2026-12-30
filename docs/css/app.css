@@ -158,7 +158,8 @@ html, body {
 }
 .striche .mitte { width: 2px; height: 9px; margin-left: -1px; background: var(--leise); }
 .striche .einzeln { height: 3px; opacity: 0; transition: opacity 0.2s; }
-.fein .striche .einzeln { opacity: 1; }
+.fein .striche .einzeln, .fein-sichtbar .striche .einzeln { opacity: 1; }
+.blase[hidden] { display: none; }
 .blase {
   position: absolute;
   left: calc(12px + (100% - 24px) * var(--anteil, 0));
