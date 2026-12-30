@@ -6,7 +6,7 @@ import { ausHTML, ausText, bloeckeZuHTML } from "./eingabe.js";
 import { pdfErstellen } from "./pdf.js";
 import { vorschau, pngErstellen } from "./render.js";
 
-const APP_VERSION = "4 (30.12.2026)";
+const APP_VERSION = "5 (30.12.2026)";
 const $ = (id) => document.getElementById(id);
 
 // ---------------------------------------------------------------------------
@@ -67,6 +67,7 @@ let ergebnis = null;
 let pdfDatei = null;
 let pngDateien = null;
 let pngAuftrag = 0;
+let schreibAuftrag = 0;
 
 function hinweis(text, warnung = false) {
   const h = $("hinweis");
@@ -204,11 +205,36 @@ function segmentKlick(id, schluessel, umwandeln = (v) => v) {
   });
 }
 
+// Solange ein Finger einen Regler bewegt, ruht alle Rechenarbeit im Hintergrund.
+// Die Zeitgrenze ist nur eine Absicherung, falls das Loslassen einmal nicht gemeldet wird.
+let reglerBis = 0;
+const reglerBewegt = () => { reglerBis = performance.now() + 1500; };
+const reglerLos = () => { reglerBis = 0; };
+for (const e of ["pointerup", "touchend"]) window.addEventListener(e, reglerLos, { passive: true });
+
+// Regler: beim Schieben nur anzeigen, erst beim Loslassen ("change") übernehmen und neu schreiben
+function regler(id, schluessel, anzeigen = () => {}) {
+  const r = $(id);
+  r.addEventListener("pointerdown", reglerBewegt);
+  r.addEventListener("input", () => {
+    reglerBewegt();
+    clearTimeout(reglerTimer);
+    anzeigen(Number(r.value));
+  });
+  r.addEventListener("change", () => {
+    reglerLos();
+    anzeigen(Number(r.value));
+    einstellungen[schluessel] = Number(r.value);
+    merken();
+    neuSchreibenWennVorhanden();
+  });
+}
+
 let reglerTimer = 0;
 function neuSchreibenWennVorhanden() {
   if (!ergebnis) return;
   clearTimeout(reglerTimer);
-  reglerTimer = setTimeout(schreiben, 250);
+  reglerTimer = setTimeout(schreiben, 60);
 }
 
 // ---------------------------------------------------------------------------
@@ -273,9 +299,13 @@ async function schreiben() {
     hinweis("Bitte zuerst Text einfügen.", true);
     return;
   }
+  const auftrag = ++schreibAuftrag;
+  pngAuftrag += 1; // hält eine noch laufende PNG-Erstellung sofort an
+  $("png").disabled = true;
   $("schreiben").disabled = true;
   hinweis("Schreibe …");
   await pause();
+  if (auftrag !== schreibAuftrag) return;
   try {
     const t0 = performance.now();
     ergebnis = setzen(schrift, bloecke, {
@@ -308,14 +338,16 @@ async function schreiben() {
     $("wuerfeln").disabled = false;
     pdfDatei = null;
     $("pdf").disabled = true;
-    pdfDatei = new File([await pdfErstellen(ergebnis.seiten)], "Handschrift.pdf", { type: "application/pdf" });
+    const pdf = new File([await pdfErstellen(ergebnis.seiten)], "Handschrift.pdf", { type: "application/pdf" });
+    if (auftrag !== schreibAuftrag) return; // inzwischen neu geschrieben
+    pdfDatei = pdf;
     $("pdf").disabled = false;
     pngVorbereiten();
   } catch (e) {
     console.error(e);
     hinweis(`Fehler beim Schreiben: ${e.message}`, true);
   } finally {
-    $("schreiben").disabled = false;
+    if (auftrag === schreibAuftrag) $("schreiben").disabled = false;
   }
 }
 
@@ -325,16 +357,25 @@ async function pngVorbereiten() {
   pngDateien = null;
   const knopf = $("png");
   knopf.disabled = true;
+  knopf.textContent = "PNG …";
   const dateien = [];
-  const n = ergebnis.seiten.length;
+  const seiten = ergebnis.seiten;
+  const n = seiten.length;
+  // Zwischen den Streifen Luft für die Bedienung lassen, bei bewegtem Regler warten, überholte Aufträge abbrechen
+  const weiter = async () => {
+    do await new Promise((r) => setTimeout(r, reglerBis > performance.now() ? 80 : 4));
+    while (auftrag === pngAuftrag && reglerBis > performance.now());
+    return auftrag === pngAuftrag;
+  };
   for (let i = 0; i < n; i++) {
-    const blob = await pngErstellen(ergebnis.seiten[i], einstellungen.dpi, {
+    const blob = await pngErstellen(seiten[i], einstellungen.dpi, {
+      weiter,
       mitVorlage: einstellungen.pngLinien,
       fortschritt: (f) => {
         if (auftrag === pngAuftrag) knopf.textContent = `PNG … ${Math.round(((i + f) / n) * 100)} %`;
       },
     });
-    if (auftrag !== pngAuftrag) return; // inzwischen neu geschrieben
+    if (!blob || auftrag !== pngAuftrag) return; // inzwischen neu geschrieben
     const name = n === 1 ? "Handschrift.png" : `Handschrift-Seite-${i + 1}.png`;
     dateien.push(new File([blob], name, { type: "image/png" }));
   }
@@ -372,18 +413,8 @@ async function teilen(dateien) {
 segmentKlick("vorlage", "vorlage");
 segmentKlick("dpi", "dpi", Number);
 
-$("schnell").addEventListener("input", (e) => {
-  einstellungen.schnell = Number(e.target.value);
-  merken();
-  neuSchreibenWennVorhanden();
-});
-
-$("groesse").addEventListener("input", (e) => {
-  einstellungen.groesse = Number(e.target.value);
-  $("groesse-wert").textContent = `${einstellungen.groesse} %`;
-  merken();
-  neuSchreibenWennVorhanden();
-});
+regler("schnell", "schnell");
+regler("groesse", "groesse", (v) => { $("groesse-wert").textContent = `${v} %`; });
 
 $("png-linien").addEventListener("change", (e) => {
   einstellungen.pngLinien = e.target.checked;

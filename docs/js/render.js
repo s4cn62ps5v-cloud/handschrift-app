@@ -118,12 +118,13 @@ function chunk(typ, daten) {
 }
 
 // Eine Seite als PNG (transparent oder mit Vorlage). fortschritt(0..1) optional.
-export async function pngErstellen(seite, dpi, { mitVorlage = false, fortschritt } = {}) {
+// weiter(): wird vor jedem Streifen abgewartet; liefert es false, bricht die Erstellung ab (Ergebnis null).
+export async function pngErstellen(seite, dpi, { mitVorlage = false, fortschritt, weiter } = {}) {
   const V = VORLAGEN[seite.vorlage];
   const s = dpi / 72;
   const W = Math.round(V.breite * s);
   const H = Math.round(V.hoehe * s);
-  const streifen = Math.max(32, Math.min(H, Math.floor(3_000_000 / W)));
+  const streifen = Math.max(32, Math.min(H, Math.floor(1_000_000 / W)));
   const canvas = typeof OffscreenCanvas !== "undefined" ? new OffscreenCanvas(W, streifen) : Object.assign(document.createElement("canvas"), { width: W, height: streifen });
   const ctx = canvas.getContext("2d", { willReadFrequently: true });
   const cs = new CompressionStream("deflate");
@@ -131,6 +132,11 @@ export async function pngErstellen(seite, dpi, { mitVorlage = false, fortschritt
   const ausgabe = new Response(cs.readable).arrayBuffer();
   const zeile = W * 4 + 1;
   for (let y0 = 0; y0 < H; y0 += streifen) {
+    if (weiter && !(await weiter())) {
+      ausgabe.catch(() => {});
+      schreiber.abort().catch(() => {});
+      return null;
+    }
     const h = Math.min(streifen, H - y0);
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, W, streifen);
