@@ -299,9 +299,18 @@ def fremdes_entfernen(wort):
     def bleibt(d):
         q = np.array(d[1], dtype=float).reshape(-1, 2) / SKALA
         b, h = np.ptp(q, axis=0)
+        if q[:, 1].max() < -0.7 and max(b, h) < 1.3 and wort["t"][d[0]] not in "ijäöüÄÖÜtfTFEHAZJGß47xkKXYMNVWRQ":
+            return False                                  # Anführungszeichen oder verirrter Punkt über dem Wort
         flach = b >= 0.5 and h < 0.35 * b                 # Querstrich (f, E ...)
         return (q[:, 1].min() + q[:, 1].max()) / 2 < -0.35 or max(b, h) > 0.7 or flach or wort["t"][d[0]] in "QkKRxX"
-    wort["d"] = [d for d in wort["d"] if bleibt(d)]
+    P = np.concatenate([np.array(x, dtype=float).reshape(-1, 2) for x in wort["p"]]) / SKALA
+    grenzen = [0] + list(wort["g"]) + [len(P)]
+    def weit_weg(d):
+        # i-Punkt weit neben seinem Buchstaben, obwohl dieser schon einen hat (Anführungszeichen, Apostroph)
+        q = np.array(d[1], dtype=float).reshape(-1, 2)[:, 0] / SKALA
+        x = P[grenzen[d[0]]:grenzen[d[0] + 1], 0]
+        return q.min() - x.max() > 1.2 and sum(e[0] == d[0] for e in wort["d"]) > 1
+    wort["d"] = [d for d in wort["d"] if bleibt(d) and not weit_weg(d)]
     while len(wort["p"]) > 1:
         q = np.array(wort["p"][-1], dtype=float).reshape(-1, 2) / SKALA
         rest = np.concatenate([np.array(x, dtype=float).reshape(-1, 2) for x in wort["p"][:-1]]) / SKALA

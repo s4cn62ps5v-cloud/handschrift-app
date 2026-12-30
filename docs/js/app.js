@@ -6,7 +6,7 @@ import { ausHTML, ausText, bloeckeZuHTML } from "./eingabe.js";
 import { pdfErstellen } from "./pdf.js";
 import { vorschau, pngErstellen } from "./render.js";
 
-const APP_VERSION = "3 (30.12.2026)";
+const APP_VERSION = "4 (30.12.2026)";
 const $ = (id) => document.getElementById(id);
 
 // ---------------------------------------------------------------------------

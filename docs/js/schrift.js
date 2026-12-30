@@ -9,7 +9,10 @@
 // erkannten Grenzen. Gewählt wird die Folge mit den geringsten Kosten aus
 //   - Stückkosten (wenige, lange, sauber erkannte Stücke; Abwechslung),
 //   - Nahtkosten (passen Schreibrichtung und Höhe an der Schnittstelle zusammen?).
-// Verbundene Nähte werden weich geglättet, an Absetz-Stellen entsteht eine echte Lücke.
+// Passen zwei Stücke nicht direkt zusammen, verbindet sie ein echter Überleitungsstrich (uebergang.js). Abgesetzt
+// wird nur dort, wo es auch in den Notizen üblich ist (nach i, Umlauten, vielen Großbuchstaben).
+
+import { Uebergaenge, QUER } from "./uebergang.js";
 
 const SATZ = new Set([...".,:;!?-()[]\"'„“‚‘/"]);
 
@@ -24,9 +27,12 @@ const S_GANZ_MIN = 15;     // ganze Wörter (die Trennung spielt dort keine Roll
 const MIN_PROBEN = 4;      // gibt es weniger saubere Proben eines Zeichens, helfen die besten übrigen aus
 const RICHTUNG_LAENGE = 0.3; // Bogenlänge (x-Höhen) für die Schreibrichtung an einer Grenze
 const OBEN_KOSTEN = 1.5;   // Naht nach oben endenden Buchstaben mit unpassendem Folgestück
+const UEBERGANG_KOSTEN = 0.5; // Naht mit einem neuen Überleitungsstrich aus echten Übergängen
 const NAHT_RADIUS = 0.16;  // so viel wird an einer Naht weich neu gezogen (x-Höhen)
 
 const RUND = new Set([..."acdgoqäö"]);
+
+const KLEIN = /[a-zäöüß]/;
 
 function klasseAusgang(z) {
   if (!z) return "rand";
@@ -80,6 +86,7 @@ export class Schrift {
     for (const w of this.woerter) this.#grenzMerkmale(w);
     this.#indexBauen();
     this.#lueckenSammeln();
+    this.uebergaenge = new Uebergaenge(this, (w, i) => this.#sicher(w, i), entschraegen);
     this.nutzung = new Map();
   }
 
@@ -247,13 +254,28 @@ export class Schrift {
   }
 
   // Kosten der Naht zwischen linkem Stück (endet bei Grenze bL von wL) und rechtem (beginnt bei aR von wR)
-  #naht(wL, bL, wR, aR, zielLinks, zielRechts) {
+  // absetzen: Setzt die Hand zwischen diesen beiden Buchstaben ab?
+  #naht(wL, bL, wR, aR, zielLinks, zielRechts, absetzen) {
     const tL = bL === wL.z.length ? "e" : wL.gt[bL - 1];
     const tR = aR === 0 ? "s" : wR.gt[aR - 1];
     const offenL = tL === "e" || tL === "a";
     const offenR = tR === "s" || tR === "a";
+    if (/[a-zäöüß]/.test(zielRechts) && /[A-Za-zÄÖÜäöüß]/.test(zielLinks)) {
+      if (absetzen) return (offenL ? 0 : 0.35) + (offenR ? 0.1 : 0.35);
+      // f, A, H ... ohne ihren durchgezogenen Querstrich lassen sich nicht verbinden
+      if (offenL && QUER.has(zielLinks)) return 1.6;
+      const neu = UEBERGANG_KOSTEN + (offenL ? 0.1 : 0) + (offenR ? 0.1 : 0);
+      return offenL || offenR ? neu : Math.min(neu, this.#direkt(wL, bL, wR, aR, zielLinks, zielRechts));
+    }
     if (offenL && offenR) return SATZ.has(zielLinks) || SATZ.has(zielRechts) ? 0 : 0.15;
     if (offenL !== offenR) return SATZ.has(zielLinks) || SATZ.has(zielRechts) ? 0.1 : 0.7;
+    return this.#direkt(wL, bL, wR, aR, zielLinks, zielRechts);
+  }
+
+  // Kosten, zwei auf dem Verbindungsstrich geschnittene Stücke direkt aneinanderzusetzen
+  #direkt(wL, bL, wR, aR, zielLinks, zielRechts) {
+    const tL = wL.gt[bL - 1];
+    const tR = wR.gt[aR - 1];
     let c =
       (tL === tR ? 0 : 0.4) +
       (tL === "t" ? 0 : 0.2) +
@@ -315,6 +337,12 @@ export class Schrift {
       }
       if (!beginnt[i].length) beginnt[i].push({ i, j: i + 1, wi: -1, fehlt: z[i], c: 40, best: Infinity, vor: null });
     }
+    // Wo würde die Hand absetzen? (nach i, Umlauten und vielen Großbuchstaben meistens, sonst selten)
+    const absetzen = z.map((b, i) => {
+      if (!i) return true;
+      const p = this.uebergaenge.absetzAnteil(z[i - 1], b);
+      return p > 0.8 || (p > 0.2 && rng.zahl() < p);
+    });
     // 2. Bester Pfad (Viterbi über die Knoten)
     const endet = Array.from({ length: N + 1 }, () => []);
     for (let i = 0; i < N; i++) {
@@ -328,7 +356,7 @@ export class Schrift {
             if (p.best === Infinity) continue;
             let naht;
             if (p.wi < 0 || k.wi < 0) naht = 0.15;
-            else naht = this.#naht(this.woerter[p.wi], p.b, this.woerter[k.wi], k.a, z[i - 1], z[i]);
+            else naht = this.#naht(this.woerter[p.wi], p.b, this.woerter[k.wi], k.a, z[i - 1], z[i], absetzen[i]);
             const v = p.best + naht;
             if (v < best) {
               best = v;
@@ -356,19 +384,21 @@ export class Schrift {
       const key = s.wi * 64 + s.a;
       this.nutzung.set(key, (this.nutzung.get(key) || 0) + 1);
     }
-    const erg = this.#zusammensetzen(stuecke, rng, neigung);
+    const erg = this.#zusammensetzen(stuecke, rng, neigung, absetzen);
     erg.fehlend = fehlend;
     erg.stuecke = stuecke.length;
     erg.quellen = stuecke.map(({ wi, a, b }) => ({ wi, a, b }));
     return erg;
   }
 
-  #zusammensetzen(stuecke, rng, neigung) {
+  #zusammensetzen(stuecke, rng, neigung, absetzen) {
     const haupt = [];
     const nach = [];
     let letzter = null; // letzter Punkt [x, y]
     let maxXbisher = -Infinity;
     let vorTyp = null;
+    let vorStueck = null;
+    this.naehte = [];
     let vorZeichen = "";
     let zahlHoehe = null;
     for (const s of stuecke) {
@@ -395,23 +425,34 @@ export class Schrift {
       let dx;
       let verbinden = false;
       let dy = 0;
+      let neu = null;
       if (letzter === null) {
         dx = -mnx;
+      } else if (!absetzen[s.i] && KLEIN.test(w.z[s.a]) && vorStueck.j === s.i
+        && (!"thc".includes(vorTyp) || !"thc".includes(st.startTyp) || this.#direkt(this.woerter[vorStueck.wi], vorStueck.b, w, s.a, vorZeichen, w.z[s.a]) > UEBERGANG_KOSTEN)) {
+        neu = this.uebergaenge.verbinden(haupt[haupt.length - 1], h[0], vorZeichen, w.z[s.a], rng);
+        if (neu) dx = neu.dx;
       } else if ("thc".includes(vorTyp) && "thc".includes(st.startTyp)) {
         dx = letzter[0] - h[0][0];
         dy = letzter[1] - h[0][1];
         verbinden = Math.abs(dy) < 0.55 && mnx + dx > maxXbisher - 1.2;
       }
-      if (letzter !== null && !verbinden) {
+      if (letzter !== null && !verbinden && !neu) {
+        const echt = KLEIN.test(w.z[s.a]) && /[A-Za-zÄÖÜäöüß]/.test(vorZeichen) && vorStueck.j === s.i
+          ? this.uebergaenge.versatz(haupt, h, vorZeichen, w.z[s.a], rng) : null;
         let luecke = Math.max(0.08, rng.quantil(this.absetzLuecke, 0.8, 0.1));
         // Ziffern einer Zahl gehören dicht zusammen
         if (/[0-9]/.test(vorZeichen) && /[0-9]/.test(w.z[s.a])) luecke = Math.min(luecke, 0.35);
-        dx = maxXbisher + luecke - mnx;
+        dx = echt ?? maxXbisher + luecke - mnx;
         dy = 0;
       }
       const verschoben = h.map((p) => verschieben(p, dx, 0));
       if (verbinden && Math.abs(dy) > 1e-4) angleichen(verschoben[0], dy, 0.5);
-      if (verbinden) {
+      if (letzter !== null) this.naehte.push(neu ? "neu" : verbinden ? "direkt" : "ab");
+      if (neu) {
+        haupt[haupt.length - 1] = neu.linie;
+        for (let k = 1; k < verschoben.length; k++) haupt.push(verschoben[k]);
+      } else if (verbinden) {
         haupt[haupt.length - 1] = nahtGlaetten(haupt[haupt.length - 1], verschoben[0], NAHT_RADIUS);
         for (let k = 1; k < verschoben.length; k++) haupt.push(verschoben[k]);
       } else {
@@ -422,6 +463,7 @@ export class Schrift {
       letzter = [l[l.length - 2], l[l.length - 1]];
       maxXbisher = Math.max(maxXbisher, mxx + dx);
       vorTyp = st.endTyp;
+      vorStueck = s;
       vorZeichen = w.z[s.b - 1];
     }
     // Zielneigung anwenden und auf x = 0 schieben

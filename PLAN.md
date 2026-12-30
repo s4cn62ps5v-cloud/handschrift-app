@@ -91,3 +91,11 @@ Ausgabe: PDF (Vorlage + Schrift als Vektor, als neue Seite importierbar) und PNG
 - Zeilenlage in `layout.js`: ganze Zeile leicht versetzt oder schräg, manchmal Absinken zum Ende, einzelne
   Wörter kaum (Werte aus den echten Notizen).
 - Das Paket trägt Name und Datum (`stand`), die App zeigt Datei, Version und App-Version an.
+
+## Nachtrag App-Version 4: Überleitungsstriche
+
+- `docs/js/uebergang.js` sammelt beim Laden alle echten Übergänge (Tiefpunkt des einen bis Hochpunkt des nächsten
+  Buchstabens). An einer Naht ersetzt ein passendes Muster den Aus- und Anstrich; Höhe und Abstand werden angepasst,
+  so dass zwischen den Buchstabenkörpern so viel Platz bleibt wie im Muster.
+- Messung an 294 zusammengesetzten Wörtern: Absetzer an Stellen, die sonst durchgeschrieben sind, 304 → 0;
+  exakt gelesen 86 % → 89 %; Breite je Buchstabe 1,33 → 1,27 (echt 1,23).
