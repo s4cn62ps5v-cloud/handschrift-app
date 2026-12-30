@@ -4,9 +4,10 @@ import { Schrift } from "./schrift.js";
 import { setzen } from "./layout.js";
 import { ausHTML, ausText, bloeckeZuHTML } from "./eingabe.js";
 import { pdfErstellen } from "./pdf.js";
+import { regler } from "./regler.js";
 import { vorschau, pngErstellen } from "./render.js";
 
-const APP_VERSION = "5 (30.12.2026)";
+const APP_VERSION = "6 (30.12.2026)";
 const $ = (id) => document.getElementById(id);
 
 // ---------------------------------------------------------------------------
@@ -187,8 +188,8 @@ function segmentSetzen(id, wert) {
 function einstellungenAnzeigen() {
   segmentSetzen("vorlage", einstellungen.vorlage);
   segmentSetzen("dpi", einstellungen.dpi);
-  $("schnell").value = einstellungen.schnell;
-  $("groesse").value = einstellungen.groesse;
+  reglerSchnell.setzen(einstellungen.schnell);
+  reglerGroesse.setzen(einstellungen.groesse);
   $("groesse-wert").textContent = `${einstellungen.groesse} %`;
   $("png-linien").checked = einstellungen.pngLinien;
 }
@@ -205,32 +206,36 @@ function segmentKlick(id, schluessel, umwandeln = (v) => v) {
   });
 }
 
-// Solange ein Finger einen Regler bewegt, ruht alle Rechenarbeit im Hintergrund.
-// Die Zeitgrenze ist nur eine Absicherung, falls das Loslassen einmal nicht gemeldet wird.
-let reglerBis = 0;
-const reglerBewegt = () => { reglerBis = performance.now() + 1500; };
-const reglerLos = () => { reglerBis = 0; };
-for (const e of ["pointerup", "touchend"]) window.addEventListener(e, reglerLos, { passive: true });
-
-// Regler: beim Schieben nur anzeigen, erst beim Loslassen ("change") übernehmen und neu schreiben
-function regler(id, schluessel, anzeigen = () => {}) {
-  const r = $(id);
-  r.addEventListener("pointerdown", reglerBewegt);
-  r.addEventListener("input", () => {
-    reglerBewegt();
-    clearTimeout(reglerTimer);
-    anzeigen(Number(r.value));
-  });
-  r.addEventListener("change", () => {
-    reglerLos();
-    anzeigen(Number(r.value));
-    einstellungen[schluessel] = Number(r.value);
-    merken();
-    neuSchreibenWennVorhanden();
+// Regler: beim Schieben nur anzeigen, erst beim Loslassen übernehmen und neu schreiben.
+// Solange ein Finger einen Regler hält, ruht alle Rechenarbeit im Hintergrund.
+let reglerAktiv = false;
+let reglerTimer = 0;
+function reglerEinrichten(id, optionen = {}) {
+  return regler($(id), {
+    ...optionen,
+    start: () => {
+      reglerAktiv = true;
+      clearTimeout(reglerTimer);
+    },
+    fertig: (wert) => {
+      reglerAktiv = false;
+      if (einstellungen[id] === wert) return;
+      einstellungen[id] = wert;
+      merken();
+      neuSchreibenWennVorhanden();
+    },
   });
 }
 
-let reglerTimer = 0;
+const prozent = (v) => `${v} %`;
+const reglerSchnell = reglerEinrichten("schnell");
+const reglerGroesse = reglerEinrichten("groesse", {
+  raste: 3, // beim Schieben alle 3 %, nach kurzem Halten einzelne Prozent
+  mitte: 100,
+  text: prozent,
+  bewegt: (v) => { $("groesse-wert").textContent = prozent(v); },
+});
+
 function neuSchreibenWennVorhanden() {
   if (!ergebnis) return;
   clearTimeout(reglerTimer);
@@ -363,8 +368,8 @@ async function pngVorbereiten() {
   const n = seiten.length;
   // Zwischen den Streifen Luft für die Bedienung lassen, bei bewegtem Regler warten, überholte Aufträge abbrechen
   const weiter = async () => {
-    do await new Promise((r) => setTimeout(r, reglerBis > performance.now() ? 80 : 4));
-    while (auftrag === pngAuftrag && reglerBis > performance.now());
+    do await new Promise((r) => setTimeout(r, reglerAktiv ? 80 : 4));
+    while (auftrag === pngAuftrag && reglerAktiv);
     return auftrag === pngAuftrag;
   };
   for (let i = 0; i < n; i++) {
@@ -412,10 +417,6 @@ async function teilen(dateien) {
 
 segmentKlick("vorlage", "vorlage");
 segmentKlick("dpi", "dpi", Number);
-
-regler("schnell", "schnell");
-regler("groesse", "groesse", (v) => { $("groesse-wert").textContent = `${v} %`; });
-
 $("png-linien").addEventListener("change", (e) => {
   einstellungen.pngLinien = e.target.checked;
   merken();
