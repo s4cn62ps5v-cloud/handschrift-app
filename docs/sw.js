@@ -1,5 +1,5 @@
 // Offline-Fähigkeit: App-Dateien zwischenspeichern. Online wird immer zuerst die neueste Version geholt.
-const CACHE = "handschrift-v8";
+const CACHE = "handschrift-v9";
 const DATEIEN = [
   "./",
   "index.html",

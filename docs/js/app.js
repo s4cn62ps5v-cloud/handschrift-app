@@ -7,7 +7,7 @@ import { pdfErstellen } from "./pdf.js";
 import { regler } from "./regler.js";
 import { vorschau, pngErstellen } from "./render.js";
 
-const APP_VERSION = "8 (30.12.2026)";
+const APP_VERSION = "9 (30.12.2026)";
 const $ = (id) => document.getElementById(id);
 
 // ---------------------------------------------------------------------------
@@ -54,6 +54,11 @@ if (einstellungen.stand !== 2) {
   if (einstellungen.schnell === 50) einstellungen.schnell = 35;
   einstellungen.stand = 2;
 }
+// Fünf Stufen von ordentlich bis schnell; "normal" ist die bisherige Voreinstellung
+const STUFEN = [["sehr ordentlich", 0], ["ordentlich", 18], ["normal", 35], ["zügig", 65], ["schnell", 100]];
+const naechsteStufe = (v) => STUFEN.reduce((b, s, i) => (Math.abs(s[1] - v) < Math.abs(STUFEN[b][1] - v) ? i : b), 0);
+einstellungen.schnell = STUFEN[naechsteStufe(einstellungen.schnell)][1];
+einstellungen.groesse = Math.max(75, Math.min(125, einstellungen.groesse));
 const merken = () => localStorage.setItem("einstellungen", JSON.stringify(einstellungen));
 
 // ---------------------------------------------------------------------------
@@ -188,7 +193,7 @@ function segmentSetzen(id, wert) {
 function einstellungenAnzeigen() {
   segmentSetzen("vorlage", einstellungen.vorlage);
   segmentSetzen("dpi", einstellungen.dpi);
-  reglerSchnell.setzen(einstellungen.schnell);
+  reglerSchnell.setzen(naechsteStufe(einstellungen.schnell));
   reglerGroesse.setzen(einstellungen.groesse);
   $("groesse-wert").textContent = `${einstellungen.groesse} %`;
   $("png-linien").checked = einstellungen.pngLinien;
@@ -210,15 +215,16 @@ function segmentKlick(id, schluessel, umwandeln = (v) => v) {
 // Solange ein Finger einen Regler hält, ruht alle Rechenarbeit im Hintergrund.
 let reglerAktiv = false;
 let reglerTimer = 0;
-function reglerEinrichten(id, optionen = {}) {
+function reglerEinrichten(id, { umrechnen = (v) => v, ...optionen } = {}) {
   return regler($(id), {
     ...optionen,
     start: () => {
       reglerAktiv = true;
       clearTimeout(reglerTimer);
     },
-    fertig: (wert) => {
+    fertig: (roh) => {
       reglerAktiv = false;
+      const wert = umrechnen(roh);
       if (einstellungen[id] === wert) return;
       einstellungen[id] = wert;
       merken();
@@ -228,9 +234,16 @@ function reglerEinrichten(id, optionen = {}) {
 }
 
 const prozent = (v) => `${v} %`;
-const reglerSchnell = reglerEinrichten("schnell");
+const reglerSchnell = reglerEinrichten("schnell", {
+  raste: 1,
+  mitte: 2,
+  fein: false,
+  stufe: true,
+  text: (i) => STUFEN[i][0],
+  umrechnen: (i) => STUFEN[i][1],
+});
 const reglerGroesse = reglerEinrichten("groesse", {
-  raste: 3, // beim Schieben alle 3 %, nach kurzem Halten einzelne Prozent
+  raste: 5, // beim Schieben alle 5 %, nach kurzem Halten einzelne Prozent
   mitte: 100,
   text: prozent,
   bewegt: (v) => { $("groesse-wert").textContent = prozent(v); },

@@ -224,7 +224,7 @@ export function setzen(schrift, bloecke, opt = {}) {
       const xh = lauf.xh;
       const links = (u ? clamp(u.links, -1, 1.5) : 0.3) * xh * 0.8 + rng.normal(0, 0.3 * xh);
       const rechts = (u ? clamp(u.rechts, -1, 2) : 0.4) * xh * 0.8 + rng.normal(0, 0.4 * xh);
-      const ux0 = lauf.x0 - links;
+      const ux0 = Math.max(5, lauf.x0 - links); // nicht bis an den Blattrand
       const ux1 = lauf.x1 + rechts;
       const basisY = lauf.y + xh * (0.45 + rng.normal(0, 0.08));
       const schief = rng.normal(0, 0.006) * (ux1 - ux0);
@@ -249,7 +249,8 @@ export function setzen(schrift, bloecke, opt = {}) {
   }
 
   function zeileAbschliessen() {
-    if (!zeile) return;
+    if (!zeile || zeile.fertig) return; // jede Zeile nur einmal, sonst gäbe es zwei Unterstriche
+    zeile.fertig = true;
     // fette Läufe unterstreichen
     const laeufe = [];
     let akt = null;

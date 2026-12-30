@@ -13,8 +13,9 @@ const FEIN_WEITE = 5;      // so viele Schritte weit reicht die Feineinstellung
 const SCHNELL = 0.7;       // px/ms, ab hier wieder grob
 
 // optionen: raste (Schrittweite beim Schieben, 0 = stufenlos), mitte (hervorgehobener Wert, liegt auf dem Raster),
-// text(wert) für die Anzeige über dem Griff, start(), bewegt(wert), fertig(wert)
-export function regler(input, { raste = 0, mitte = 0, text = null, start, bewegt, fertig }) {
+// fein (false = nur Rasten, keine Feineinstellung), text(wert) für die Anzeige über dem Griff,
+// stufe (true = Text steht in Ruhe auch klein unter dem Griff), start(), bewegt(wert), fertig(wert)
+export function regler(input, { raste = 0, mitte = 0, fein = true, text = null, stufe = false, start, bewegt, fertig }) {
   const min = Number(input.min);
   const max = Number(input.max);
   const schiene = document.createElement("div");
@@ -46,11 +47,22 @@ export function regler(input, { raste = 0, mitte = 0, text = null, start, bewegt
     blase.setAttribute("aria-hidden", "true");
     schiene.append(blase);
   }
+  let schild = null;
+  if (text && stufe) {
+    schiene.classList.add("mit-schild");
+    schild = document.createElement("div");
+    schild.className = "schild";
+    schild.setAttribute("aria-hidden", "true");
+    schiene.append(schild);
+  }
 
   const zeigen = () => {
     const v = Number(input.value);
     schiene.style.setProperty("--anteil", anteil(v));
-    if (blase) blase.textContent = text(v);
+    if (!text) return;
+    blase.textContent = text(v);
+    input.setAttribute("aria-valuetext", text(v));
+    if (schild) schild.textContent = text(v);
   };
 
   let zug = null; // laufende Bewegung
@@ -65,7 +77,7 @@ export function regler(input, { raste = 0, mitte = 0, text = null, start, bewegt
 
   const haltenStarten = () => {
     clearTimeout(haltUhr);
-    if (!raste || zug.fein) return;
+    if (!raste || !fein || zug.fein) return;
     zug.haltX = zug.x;
     haltUhr = setTimeout(() => {
       if (!zug) return;

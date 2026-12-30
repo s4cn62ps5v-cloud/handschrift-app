@@ -99,3 +99,10 @@ Ausgabe: PDF (Vorlage + Schrift als Vektor, als neue Seite importierbar) und PNG
   so dass zwischen den Buchstabenkörpern so viel Platz bleibt wie im Muster.
 - Messung an 294 zusammengesetzten Wörtern: Absetzer an Stellen, die sonst durchgeschrieben sind, 304 → 0;
   exakt gelesen 86 % → 89 %; Breite je Buchstabe 1,33 → 1,27 (echt 1,23).
+
+## Nachtrag App-Version 8/9, Schriftpaket V6
+
+- Großes L nur mit flachem Fuß und ohne Schlaufe oben (`hochlaufende_l`, Note 0); `uebergang.js` nimmt nach L flache Muster.
+- Regler: Größe 75–125 % in 5er-Rasten (nach kurzem Halten 1 %), Ordentlich–Schnell in fünf Stufen.
+- Überschriften haben genau einen Unterstrich je Zeile.
+- Offen: „Lampe“ hat manchmal eine Lücke („Lam pe“, Naht m|p); mehr Proben für Y.

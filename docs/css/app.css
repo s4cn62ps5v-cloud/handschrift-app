@@ -72,7 +72,8 @@ html, body {
 }
 
 .karte h2 { margin: 0 0 8px; font-size: 18px; }
-.karte-kopf { display: flex; align-items: center; justify-content: space-between; }
+.karte-kopf { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; }
+.karte-kopf h2 { margin: 0; }
 
 .editor {
   min-height: 220px;
@@ -100,6 +101,8 @@ html, body {
 .zeile { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .bezeichnung { color: var(--leise); font-size: 15px; min-width: 76px; }
 .bezeichnung.rechts { min-width: 0; text-align: right; }
+.zeile.regler { align-items: flex-start; }
+.regler .bezeichnung { line-height: 44px; }
 .prozent { min-width: 50px !important; font-variant-numeric: tabular-nums; }
 
 /* Schieberegler (js/regler.js): Griff 24 px, Striche liegen genau unter der Griffmitte */
@@ -175,6 +178,20 @@ html, body {
   transition: opacity 0.12s;
   z-index: 2;
 }
+.mit-schild { margin-bottom: 20px; }
+.schild {
+  position: absolute;
+  left: calc(12px + (100% - 24px) * var(--anteil, 0));
+  top: 47px;
+  transform: translateX(-50%);
+  color: var(--text);
+  font-size: 13px;
+  line-height: 16px;
+  white-space: nowrap;
+  pointer-events: none;
+  transition: opacity 0.12s;
+}
+.aktiv .schild { opacity: 0; }
 .aktiv .blase { opacity: 1; }
 .fein .blase { background: var(--blau); border-color: var(--blau); color: #fff; }
 
