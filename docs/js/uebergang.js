@@ -43,6 +43,11 @@ export function ankerRechts(p) {
     if (i) s += Math.hypot(p[2 * i] - p[2 * i - 2], p[2 * i + 1] - p[2 * i - 1]);
     if (p[2 * i + 1] < p[2 * m + 1]) m = i;
     else if (p[2 * i + 1] > p[2 * m + 1] + HUB) {
+      // noch tief unten: das war nur ein geschwungener Anstrich, der Buchstabe kommt erst
+      if (p[2 * m + 1] > -0.45 && s < 2.5) {
+        m = i;
+        continue;
+      }
       // kleiner Haken am Anfang (erst kurz abwärts, dann hoch)?
       if (s < 0.5) {
         let k = i;
@@ -61,7 +66,7 @@ export function ankerRechts(p) {
       break;
     }
   }
-  return m;
+  return p[2 * m + 1] > -0.45 ? 0 : m; // kein Hochpunkt gefunden: nichts abschneiden
 }
 
 function richtung(p, i, weite, vor) {
