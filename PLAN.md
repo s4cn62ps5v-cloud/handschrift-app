@@ -103,6 +103,6 @@ Ausgabe: PDF (Vorlage + Schrift als Vektor, als neue Seite importierbar) und PNG
 ## Nachtrag App-Version 8/9, Schriftpaket V6
 
 - Großes L nur mit flachem Fuß und ohne Schlaufe oben (`hochlaufende_l`, Note 0); `uebergang.js` nimmt nach L flache Muster.
-- Regler: Größe 75–125 % in 5er-Rasten (nach kurzem Halten 1 %), Ordentlich–Schnell in fünf Stufen.
+- Regler: Größe 75–125 % in 5er-Rasten (nach kurzem Halten 1 %), Ordentlich–Schnell in fünf Stufen (nach kurzem Halten 1 %).
 - Überschriften haben genau einen Unterstrich je Zeile.
 - Offen: „Lampe“ hat manchmal eine Lücke („Lam pe“, Naht m|p); mehr Proben für Y.

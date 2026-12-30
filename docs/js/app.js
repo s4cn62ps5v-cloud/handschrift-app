@@ -7,7 +7,7 @@ import { pdfErstellen } from "./pdf.js";
 import { regler } from "./regler.js";
 import { vorschau, pngErstellen } from "./render.js";
 
-const APP_VERSION = "9 (30.12.2026)";
+const APP_VERSION = "10 (30.12.2026)";
 const $ = (id) => document.getElementById(id);
 
 // ---------------------------------------------------------------------------
@@ -54,10 +54,19 @@ if (einstellungen.stand !== 2) {
   if (einstellungen.schnell === 50) einstellungen.schnell = 35;
   einstellungen.stand = 2;
 }
-// Fünf Stufen von ordentlich bis schnell; "normal" ist die bisherige Voreinstellung
+// Ordentlich–Schnell: Der Regler geht von 0 bis 100 %, alle 25 % liegt eine Stufe mit Namen; dazwischen wird
+// gleichmäßig umgerechnet. "normal" ist die bisherige Voreinstellung.
 const STUFEN = [["sehr ordentlich", 0], ["ordentlich", 18], ["normal", 35], ["zügig", 65], ["schnell", 100]];
-const naechsteStufe = (v) => STUFEN.reduce((b, s, i) => (Math.abs(s[1] - v) < Math.abs(STUFEN[b][1] - v) ? i : b), 0);
-einstellungen.schnell = STUFEN[naechsteStufe(einstellungen.schnell)][1];
+const ausRegler = (r) => {
+  const i = Math.min(3, Math.floor(r / 25));
+  const [a, b] = [STUFEN[i][1], STUFEN[i + 1][1]];
+  return Math.round((a + ((b - a) * (r - 25 * i)) / 25) * 100) / 100;
+};
+const zuRegler = (v) => {
+  const i = Math.max(0, Math.min(3, STUFEN.findIndex((s) => s[1] > v) - 1 + (v >= 100 ? 5 : 0)));
+  const [a, b] = [STUFEN[i][1], STUFEN[i + 1][1]];
+  return Math.round(25 * (i + (v - a) / (b - a)));
+};
 einstellungen.groesse = Math.max(75, Math.min(125, einstellungen.groesse));
 const merken = () => localStorage.setItem("einstellungen", JSON.stringify(einstellungen));
 
@@ -193,7 +202,7 @@ function segmentSetzen(id, wert) {
 function einstellungenAnzeigen() {
   segmentSetzen("vorlage", einstellungen.vorlage);
   segmentSetzen("dpi", einstellungen.dpi);
-  reglerSchnell.setzen(naechsteStufe(einstellungen.schnell));
+  reglerSchnell.setzen(zuRegler(einstellungen.schnell));
   reglerGroesse.setzen(einstellungen.groesse);
   $("groesse-wert").textContent = `${einstellungen.groesse} %`;
   $("png-linien").checked = einstellungen.pngLinien;
@@ -235,12 +244,13 @@ function reglerEinrichten(id, { umrechnen = (v) => v, ...optionen } = {}) {
 
 const prozent = (v) => `${v} %`;
 const reglerSchnell = reglerEinrichten("schnell", {
-  raste: 1,
-  mitte: 2,
-  fein: false,
+  raste: 25, // beim Schieben von Stufe zu Stufe, nach kurzem Halten einzelne Prozent
+  mitte: 50,
+  feinWeg: 5,
+  feinStriche: 5,
   stufe: true,
-  text: (i) => STUFEN[i][0],
-  umrechnen: (i) => STUFEN[i][1],
+  text: (r, fein) => (fein || r % 25 ? prozent(r) : STUFEN[r / 25][0]),
+  umrechnen: ausRegler,
 });
 const reglerGroesse = reglerEinrichten("groesse", {
   raste: 5, // beim Schieben alle 5 %, nach kurzem Halten einzelne Prozent

@@ -2,20 +2,22 @@
 //
 // Beim zügigen Schieben springt der Wert in Rasten (z. B. alle 3 %). Bleibt der Finger kurz auf einer Stelle,
 // beginnt die Feineinstellung: Dann zählt jeder einzelne Schritt, und der Finger hat dafür mehr Weg.
-// Eine schnelle oder weite Bewegung führt zurück zum Einrasten.
+// Wird der Finger wieder schneller, rastet der Regler in Schieberichtung ein und springt weiter in Rasten.
 // Das <input type="range"> bleibt für Tastatur und Bedienungshilfen erhalten; Finger und Stift steuert die Schiene.
 
 const GRIFF = 24;          // Durchmesser des Griffs (wie in app.css)
 const HALTEN = 450;        // ms auf einer Stelle bis zur Feineinstellung
 const RUHE = 5;            // so viel darf der Finger beim Halten wackeln (px)
-const FEIN_WEG = 14;       // Fingerweg je Schritt in der Feineinstellung (px)
-const FEIN_WEITE = 5;      // so viele Schritte weit reicht die Feineinstellung
-const SCHNELL = 0.7;       // px/ms, ab hier wieder grob
+const FEIN_START = 6;      // bei sehr kleinen Schritten: erst nach diesem Weg (px) ändert sich etwas,
+                           // damit ein ruhender Finger den Wert nicht verstellt
+const SCHNELL = 0.3;       // px/ms, ab hier wieder grob
+const MESSZEIT = 70;       // ms, über die das Tempo gemessen wird (ruhig genug gegen Zittern)
 
 // optionen: raste (Schrittweite beim Schieben, 0 = stufenlos), mitte (hervorgehobener Wert, liegt auf dem Raster),
-// fein (false = nur Rasten, keine Feineinstellung), text(wert) für die Anzeige über dem Griff,
+// feinWeg (Fingerweg je Schritt in der Feineinstellung, px),
+// feinStriche (Abstand der feinen Striche), text(wert, fein) für die Anzeige über dem Griff,
 // stufe (true = Text steht in Ruhe auch klein unter dem Griff), start(), bewegt(wert), fertig(wert)
-export function regler(input, { raste = 0, mitte = 0, fein = true, text = null, stufe = false, start, bewegt, fertig }) {
+export function regler(input, { raste = 0, mitte = 0, feinWeg = 14, feinStriche = 1, text = null, stufe = false, start, bewegt, fertig }) {
   const min = Number(input.min);
   const max = Number(input.max);
   const schiene = document.createElement("div");
@@ -33,6 +35,7 @@ export function regler(input, { raste = 0, mitte = 0, fein = true, text = null, 
     striche.className = "striche";
     striche.setAttribute("aria-hidden", "true");
     for (let v = min; v <= max; v++) {
+      if ((v - mitte) % raste && (v - mitte) % feinStriche) continue;
       const s = document.createElement("i");
       s.style.setProperty("--ort", anteil(v));
       s.className = v === mitte ? "mitte" : (v - mitte) % raste === 0 ? "raste" : "einzeln";
@@ -60,9 +63,9 @@ export function regler(input, { raste = 0, mitte = 0, fein = true, text = null, 
     const v = Number(input.value);
     schiene.style.setProperty("--anteil", anteil(v));
     if (!text) return;
-    blase.textContent = text(v);
-    input.setAttribute("aria-valuetext", text(v));
-    if (schild) schild.textContent = text(v);
+    blase.textContent = text(v, Boolean(zug?.fein));
+    input.setAttribute("aria-valuetext", text(v, false));
+    if (schild) schild.textContent = text(v, false);
   };
 
   let zug = null; // laufende Bewegung
@@ -77,12 +80,13 @@ export function regler(input, { raste = 0, mitte = 0, fein = true, text = null, 
 
   const haltenStarten = () => {
     clearTimeout(haltUhr);
-    if (!raste || !fein || zug.fein) return;
+    if (!raste || zug.fein) return;
     zug.haltX = zug.x;
     haltUhr = setTimeout(() => {
       if (!zug) return;
       zug.fein = { x: zug.x, wert: Number(input.value) };
       schiene.classList.add("fein");
+      zeigen();
     }, HALTEN);
   };
 
@@ -102,8 +106,7 @@ export function regler(input, { raste = 0, mitte = 0, fein = true, text = null, 
       startX: e.clientX,
       los: !amGriff,
       x: e.clientX,
-      zeit: e.timeStamp,
-      tempo: 0,
+      spur: [[e.timeStamp, e.clientX]],
       fein: null,
     };
     try {
@@ -119,20 +122,24 @@ export function regler(input, { raste = 0, mitte = 0, fein = true, text = null, 
 
   schiene.addEventListener("pointermove", (e) => {
     if (!zug || e.pointerId !== zug.id) return;
-    const dt = Math.max(1, e.timeStamp - zug.zeit);
-    zug.tempo = 0.6 * zug.tempo + 0.4 * (Math.abs(e.clientX - zug.x) / dt);
     zug.x = e.clientX;
-    zug.zeit = e.timeStamp;
+    zug.spur.push([e.timeStamp, e.clientX]);
+    while (zug.spur.length > 2 && zug.spur[1][0] <= e.timeStamp - MESSZEIT) zug.spur.shift();
+    const weg = e.clientX - zug.spur[0][1]; // in der Messzeit zurückgelegt
     if (zug.fein) {
-      const d = (zug.x - zug.fein.x) / FEIN_WEG;
-      if (Math.abs(d) <= FEIN_WEITE && zug.tempo < SCHNELL) {
-        setzen(klemmen(zug.fein.wert + Math.round(d)));
+      if (Math.abs(weg) / MESSZEIT < SCHNELL) {
+        const dx = zug.x - zug.fein.x;
+        const d = Math.sign(dx) * Math.max(0, Math.abs(dx) - (feinWeg < 10 ? FEIN_START : 0));
+        setzen(klemmen(zug.fein.wert + Math.round(d / feinWeg)));
         return;
       }
-      // zurück zum Einrasten, ohne dass der Wert springt
+      // schneller geworden: in Schieberichtung einrasten, von dort geht es grob weiter
       zug.fein = null;
       zug.los = true;
       schiene.classList.remove("fein");
+      const n = (Number(input.value) - mitte) / raste;
+      setzen(klemmen(mitte + raste * (weg > 0 ? Math.ceil(n) : Math.floor(n))));
+      zeigen();
       zug.nullX = zug.x - (Number(input.value) - min) / zug.proPx;
       haltenStarten();
       return;
@@ -149,6 +156,7 @@ export function regler(input, { raste = 0, mitte = 0, fein = true, text = null, 
     zug = null;
     clearTimeout(haltUhr);
     schiene.classList.remove("aktiv", "fein");
+    zeigen();
     const v = Number(input.value);
     fertig?.(v, v !== vorher);
   };
